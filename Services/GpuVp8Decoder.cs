@@ -19,8 +19,9 @@ internal sealed class GpuVp8Decoder : IAsyncDisposable
     public string ErrorText => _error;
     public long DecodedFrames { get; private set; }
 
-    public static string? FindExecutable()
+    public static string? FindExecutable(string? selected = null)
     {
+        if (!string.IsNullOrWhiteSpace(selected)) return File.Exists(selected) ? selected : null;
         var configured = Environment.GetEnvironmentVariable("ANTCAMERA_FFMPEG");
         if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured)) return configured;
         var bundled = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");

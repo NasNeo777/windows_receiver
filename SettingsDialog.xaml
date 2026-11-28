@@ -1,0 +1,149 @@
+<Window x:Class="Ant.MobileCamera.Receiver.SettingsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Ant Camera 设置" Width="620" Height="780" MinWidth="540" MinHeight="520"
+        Background="#111418" Foreground="#EEF3F8" FontFamily="Segoe UI Variable Text, Segoe UI"
+        FontSize="13" WindowStartupLocation="CenterOwner" UseLayoutRounding="True">
+  <Window.Resources>
+    <SolidColorBrush x:Key="SettingsText" Color="#EEF3F8" />
+    <SolidColorBrush x:Key="SettingsMuted" Color="#ADB7C3" />
+    <SolidColorBrush x:Key="SettingsAccent" Color="#2AAE9B" />
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="9" />
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+        <Track x:Name="PART_Track" IsDirectionReversed="True">
+          <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" /></Track.DecreaseRepeatButton>
+          <Track.Thumb><Thumb MinHeight="24"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="#586572" CornerRadius="4" Margin="2" /></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+          <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False" /></Track.IncreaseRepeatButton>
+        </Track>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Section" TargetType="Border">
+      <Setter Property="Background" Value="#191D22" /><Setter Property="BorderBrush" Value="#303841" />
+      <Setter Property="BorderThickness" Value="1" /><Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="16" /><Setter Property="Margin" Value="0,0,0,12" />
+    </Style>
+    <Style x:Key="SectionTitle" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="14" /><Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{StaticResource SettingsText}" />
+    </Style>
+    <Style x:Key="Hint" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource SettingsMuted}" /><Setter Property="FontSize" Value="12" />
+      <Setter Property="TextWrapping" Value="Wrap" /><Setter Property="LineHeight" Value="19" />
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Foreground" Value="{StaticResource SettingsText}" /><Setter Property="Background" Value="#101419" />
+      <Setter Property="CaretBrush" Value="{StaticResource SettingsText}" /><Setter Property="SelectionBrush" Value="#286D62" />
+      <Setter Property="BorderBrush" Value="#48535F" /><Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="10,8" /><Setter Property="MinHeight" Value="38" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+        <Border x:Name="Field" CornerRadius="6" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Background="{TemplateBinding Background}">
+          <ScrollViewer x:Name="PART_ContentHost" />
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="#75D9B7" /><Setter TargetName="Field" Property="BorderThickness" Value="2" /></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5" /></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="SettingsButton" TargetType="Button">
+      <Setter Property="Foreground" Value="{StaticResource SettingsText}" /><Setter Property="Background" Value="#252C34" />
+      <Setter Property="BorderBrush" Value="#48535F" /><Setter Property="Padding" Value="16,8" />
+      <Setter Property="MinHeight" Value="38" /><Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="ButtonChrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6">
+          <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ButtonChrome" Property="BorderBrush" Value="#75D9B7" /></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="ButtonChrome" Property="Opacity" Value="0.7" /></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="ButtonChrome" Property="BorderBrush" Value="#75D9B7" /><Setter TargetName="ButtonChrome" Property="BorderThickness" Value="2" /></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="SaveButton" TargetType="Button" BasedOn="{StaticResource SettingsButton}">
+      <Setter Property="Background" Value="{StaticResource SettingsAccent}" /><Setter Property="BorderBrush" Value="{StaticResource SettingsAccent}" />
+      <Setter Property="Foreground" Value="#071B18" /><Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style x:Key="SettingsSwitch" TargetType="CheckBox">
+      <Setter Property="Foreground" Value="{StaticResource SettingsText}" /><Setter Property="FontSize" Value="14" />
+      <Setter Property="FontWeight" Value="SemiBold" /><Setter Property="MinHeight" Value="36" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+        <Border x:Name="SwitchFocus" BorderThickness="1" BorderBrush="Transparent" CornerRadius="5" Padding="0,3">
+          <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" TextElement.Foreground="{TemplateBinding Foreground}" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="12,0,0,0">
+              <TextBlock x:Name="SwitchState" Text="已关闭" Foreground="{StaticResource SettingsMuted}" FontWeight="Normal" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
+              <Border x:Name="Track" Width="42" Height="24" CornerRadius="12" Background="#46515E" VerticalAlignment="Center">
+                <Ellipse x:Name="Thumb" Width="16" Height="16" Margin="4" Fill="#EEF3F8" HorizontalAlignment="Left" />
+              </Border>
+            </StackPanel>
+          </Grid>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="Track" Property="Background" Value="{StaticResource SettingsAccent}" /><Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right" /><Setter TargetName="Thumb" Property="Fill" Value="#071B18" /><Setter TargetName="SwitchState" Property="Text" Value="已开启" /><Setter TargetName="SwitchState" Property="Foreground" Value="#75D9B7" /></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="SwitchFocus" Property="BorderBrush" Value="#75D9B7" /></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="SwitchFocus" Property="Background" Value="#222B32" /></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+  </Window.Resources>
+  <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+    <StackPanel Margin="24,22,24,18">
+      <TextBlock Text="应用设置" FontSize="24" FontWeight="SemiBold" />
+      <TextBlock Text="保存、快捷键与运行方式" Style="{StaticResource Hint}" Margin="0,5,0,0" />
+    </StackPanel>
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="24,0,24,0">
+      <StackPanel>
+        <Border Style="{StaticResource Section}"><StackPanel>
+          <CheckBox x:Name="_allowMultiple" Content="允许多开" Style="{StaticResource SettingsSwitch}" />
+          <TextBlock Text="关闭时，重复启动会显示已有窗口；开启后，可连接不同手机并分别预览。" Style="{StaticResource Hint}" Margin="0,6,0,0" />
+          <TextBlock Text="HALCON 与全局快捷键由首个实例提供。此项下次启动生效。" Style="{StaticResource Hint}" Margin="0,6,0,0" />
+        </StackPanel></Border>
+        <Border Style="{StaticResource Section}"><StackPanel>
+          <TextBlock Text="画面保存" Style="{StaticResource SectionTitle}" />
+          <Label Content="保存目录" Target="{Binding ElementName=_directoryBox}" Foreground="{StaticResource SettingsMuted}" Padding="0" Margin="0,12,0,6" />
+          <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <TextBox x:Name="_directoryBox" AutomationProperties.Name="画面保存目录" />
+            <Button Grid.Column="1" Content="浏览…" Click="BrowseDirectory" Style="{StaticResource SettingsButton}" Margin="8,0,0,0" />
+          </Grid>
+          <TextBlock Text="按接收到的原始尺寸保存画面。" Style="{StaticResource Hint}" Margin="0,8,0,0" />
+        </StackPanel></Border>
+        <Border Style="{StaticResource Section}"><StackPanel>
+          <TextBlock Text="全局快捷键" Style="{StaticResource SectionTitle}" />
+          <Grid Margin="0,12,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="16" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <StackPanel><Label Content="保存画面" Target="{Binding ElementName=_saveHotkeyBox}" Foreground="{StaticResource SettingsMuted}" Padding="0" Margin="0,0,0,6" /><TextBox x:Name="_saveHotkeyBox" AutomationProperties.Name="保存画面快捷键" /></StackPanel>
+            <StackPanel Grid.Column="2"><Label Content="切换横竖屏" Target="{Binding ElementName=_orientationHotkeyBox}" Foreground="{StaticResource SettingsMuted}" Padding="0" Margin="0,0,0,6" /><TextBox x:Name="_orientationHotkeyBox" AutomationProperties.Name="横竖屏快捷键" /></StackPanel>
+          </Grid>
+          <TextBlock Text="支持 Ctrl+S、Ctrl+Shift+A 等组合。首个实例在后台也能响应。" Style="{StaticResource Hint}" Margin="0,8,0,0" />
+        </StackPanel></Border>
+        <Border Style="{StaticResource Section}"><StackPanel>
+          <CheckBox x:Name="_preferGpu" Content="优先 GPU 硬解码" Style="{StaticResource SettingsSwitch}" />
+          <TextBlock Text="使用 NVIDIA NVDEC 解码 VP8，失败时回退 CPU。下次连接生效。" Style="{StaticResource Hint}" Margin="0,6,0,0" />
+          <Expander Header="解码组件路径" Foreground="{StaticResource SettingsMuted}" Margin="0,10,0,0" IsExpanded="False">
+            <StackPanel>
+          <Label Content="FFmpeg 路径 · 留空自动查找" Target="{Binding ElementName=_gpuPathBox}" Foreground="{StaticResource SettingsMuted}" Padding="0" Margin="0,12,0,6" />
+          <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <TextBox x:Name="_gpuPathBox" AutomationProperties.Name="GPU 解码器 FFmpeg 路径" />
+            <Button Grid.Column="1" Content="选择…" Click="BrowseGpuDecoder" Style="{StaticResource SettingsButton}" Margin="8,0,0,0" />
+          </Grid>
+            </StackPanel>
+          </Expander>
+        </StackPanel></Border>
+
+      </StackPanel>
+    </ScrollViewer>
+    <Border Grid.Row="2" BorderBrush="#303841" BorderThickness="0,1,0,0" Background="#151A20" Padding="24,14">
+      <StackPanel>
+        <TextBlock x:Name="ValidationMessage" Foreground="#FF9099" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,0,0,10" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button Content="取消" IsCancel="True" Style="{StaticResource SettingsButton}" MinWidth="80" Margin="0,0,8,0" />
+          <Button Content="保存设置" IsDefault="True" Click="Confirm_Click" Style="{StaticResource SaveButton}" MinWidth="100" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>

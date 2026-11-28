@@ -70,7 +70,7 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             rgbType.Set(Constants.MF_MT_INTERLACE_MODE, (uint)MFVideoInterlaceMode.MFVideoInterlace_Progressive);
             rgbType.Set(Constants.MF_MT_ALL_SAMPLES_INDEPENDENT, 1u);
             rgbType.SetRatio(Constants.MF_MT_FRAME_RATE, 30, 1);
-            var bitrate = OutputWidth * 4 * OutputHeight * 8 * 30;
+            var bitrate = (uint)Math.Min(uint.MaxValue, (long)OutputWidth * 4 * OutputHeight * 8 * 30);
             rgbType.Set(Constants.MF_MT_AVG_BITRATE, (uint)bitrate);
             rgbType.SetRatio(Constants.MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
             mediaTypes[0] = rgbType.Object;
@@ -88,7 +88,7 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                 nv12Type.Set(Constants.MF_MT_INTERLACE_MODE, (uint)MFVideoInterlaceMode.MFVideoInterlace_Progressive);
                 nv12Type.Set(Constants.MF_MT_ALL_SAMPLES_INDEPENDENT, 1u);
                 nv12Type.SetRatio(Constants.MF_MT_FRAME_RATE, 30, 1);
-                bitrate = OutputWidth * 3 * OutputHeight * 8 * 30 / 2;
+                bitrate = (uint)Math.Min(uint.MaxValue, (long)OutputWidth * 3 * OutputHeight * 8 * 30 / 2);
                 nv12Type.Set(Constants.MF_MT_AVG_BITRATE, (uint)bitrate);
                 nv12Type.SetRatio(Constants.MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
                 mediaTypes[1] = nv12Type.Object;

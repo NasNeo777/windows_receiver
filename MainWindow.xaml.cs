@@ -329,10 +329,11 @@ public partial class MainWindow : Window
         await RunCameraChangeAsync(async () =>
         {
             OperationStatus.Text = "正在切换分辨率…";
+            var previousFrames = _receiver.DecodedFrames;
             var response = await _control.SendAsync(CommandTypes.SetResolution, new { preset });
             EnsureSuccess(response);
             ApplyResolutionButtons(response.Payload);
-            await StartVideoAsync();
+            await ResumeVideoAfterChangeAsync(response.Payload, previousFrames);
             OperationStatus.Text = "分辨率已切换 · HALCON 需重新打开采集句柄才能看到新尺寸";
         });
     }
@@ -437,11 +438,12 @@ public partial class MainWindow : Window
         await RunCameraChangeAsync(async () =>
         {
             OperationStatus.Text = "正在切换画面方向…";
+            var previousFrames = _receiver.DecodedFrames;
             var response = await _control.SendAsync(CommandTypes.SetOrientation, new { orientation });
             EnsureSuccess(response);
             _orientation = orientation;
             UpdateOrientationButtons();
-            await StartVideoAsync();
+            await ResumeVideoAfterChangeAsync(response.Payload, previousFrames);
             OperationStatus.Text = "方向已切换 · HALCON 需重新打开采集句柄才能看到新尺寸";
         });
     }
@@ -470,6 +472,7 @@ public partial class MainWindow : Window
     {
         var settings = _captureSave.Load();
         CaptureDirectoryText.Text = settings.CaptureDirectory;
+        PreferGpuDecodingCheckBox.IsChecked = settings.PreferGpuDecoding;
         SaveHotkeyText.Text = settings.SaveHotkey;
         OrientationHotkeyText.Text = settings.ToggleOrientationHotkey;
     }
@@ -550,11 +553,12 @@ public partial class MainWindow : Window
         var next = _orientation == "portrait" ? "landscape" : "portrait";
         await RunCameraChangeAsync(async () =>
         {
+            var previousFrames = _receiver.DecodedFrames;
             var response = await _control.SendAsync(CommandTypes.SetOrientation, new { orientation = next });
             EnsureSuccess(response);
             _orientation = next;
             UpdateOrientationButtons();
-            await StartVideoAsync();
+            await ResumeVideoAfterChangeAsync(response.Payload, previousFrames);
             OperationStatus.Text = "方向已切换 · HALCON 需重新打开采集句柄才能看到新尺寸";
         });
     }
@@ -646,6 +650,7 @@ public partial class MainWindow : Window
     private async Task StartVideoAsync()
     {
         _receiver.PreferGpuDecoding = PreferGpuDecodingCheckBox.IsChecked == true;
+        _receiver.GpuDecoderExecutable = _captureSave.Load().GpuDecoderExecutable;
         var offer = await _receiver.CreateOfferAsync();
         var response = await _control.SendAsync(
             CommandTypes.StartStream,
@@ -656,6 +661,15 @@ public partial class MainWindow : Window
         await _receiver.ApplyAnswerAsync(answer);
         OperationStatus.Text = "视频连接已建立，等待首帧。";
         await _receiver.WaitForFirstFrameAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private async Task ResumeVideoAfterChangeAsync(JsonElement capabilities, long previousFrames)
+    {
+        var retained = capabilities.TryGetProperty("streaming", out var streaming) && streaming.ValueKind == JsonValueKind.True && _receiver.IsConnected;
+        if (!retained) { await StartVideoAsync(); return; }
+        var width = capabilities.TryGetProperty("captureWidth", out var w) && w.TryGetInt32(out var valueW) ? valueW : 0;
+        var height = capabilities.TryGetProperty("captureHeight", out var h) && h.TryGetInt32(out var valueH) ? valueH : 0;
+        await _receiver.WaitForChangedFrameAsync(previousFrames, width, height);
     }
 
     private async Task RunCameraChangeAsync(Func<Task> operation)

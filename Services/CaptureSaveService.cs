@@ -10,7 +10,9 @@ public sealed record AppSettings(
     string CaptureDirectory,
     string SaveHotkey,
     string ToggleOrientationHotkey,
-    bool AllowMultipleInstances = false);
+    bool AllowMultipleInstances = false,
+    bool PreferGpuDecoding = true,
+    string? GpuDecoderExecutable = null);
 
 /// <summary>
 /// Stores the user settings and saves the received frame at its real capture
@@ -24,9 +26,9 @@ public sealed class CaptureSaveService
     private readonly string _settingsPath;
     private readonly object _gate = new();
 
-    public CaptureSaveService()
+    public CaptureSaveService(string? settingsPath = null)
     {
-        _settingsPath = Path.Combine(
+        _settingsPath = settingsPath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "Ant Mobile Camera",
             SettingsPathName);
@@ -53,7 +55,9 @@ public sealed class CaptureSaveService
                 string.IsNullOrWhiteSpace(directory) ? defaults.CaptureDirectory : directory,
                 string.IsNullOrWhiteSpace(saveHotkey) ? defaults.SaveHotkey : saveHotkey,
                 string.IsNullOrWhiteSpace(orientationHotkey) ? defaults.ToggleOrientationHotkey : orientationHotkey,
-                root.TryGetProperty("allowMultipleInstances", out var multi) && multi.ValueKind == JsonValueKind.True);
+                root.TryGetProperty("allowMultipleInstances", out var multi) && multi.ValueKind == JsonValueKind.True,
+                !root.TryGetProperty("preferGpuDecoding", out var gpu) || gpu.ValueKind != JsonValueKind.False,
+                root.TryGetProperty("gpuDecoderExecutable", out var executable) && executable.ValueKind == JsonValueKind.String ? executable.GetString() : null);
         }
         catch
         {
@@ -73,8 +77,16 @@ public sealed class CaptureSaveService
                 saveHotkey = settings.SaveHotkey,
                 toggleOrientationHotkey = settings.ToggleOrientationHotkey,
                 allowMultipleInstances = settings.AllowMultipleInstances,
+                preferGpuDecoding = settings.PreferGpuDecoding,
+                gpuDecoderExecutable = settings.GpuDecoderExecutable,
             }, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(_settingsPath, json);
+            var temporary = _settingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temporary, json);
+                File.Move(temporary, _settingsPath, overwrite: true);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
     }
 

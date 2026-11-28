@@ -24,6 +24,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     private TaskCompletionSource _firstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Task WaitForFirstFrameAsync(TimeSpan timeout) => _firstFrame.Task.WaitAsync(timeout);
     public bool PreferGpuDecoding { get; set; } = true;
+    public string? GpuDecoderExecutable { get; set; }
     public string DecoderStatus => Volatile.Read(ref _decoderStatus);
     public string DecodeTimingLabel => _gpuDecoder is null ? "解码" : "提交";
     private readonly object _decodeGate = new();
@@ -35,6 +36,19 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     public double DecodeQueueMilliseconds => Volatile.Read(ref _decodeQueueMilliseconds);
     private long _decodedFrames;
     private long _encodedFrames;
+    private int _lastDecodedWidth, _lastDecodedHeight;
+    public bool IsConnected => _peerConnection?.connectionState == RTCPeerConnectionState.connected;
+    public async Task WaitForChangedFrameAsync(long previousFrames, int width, int height)
+    {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (DecodedFrames <= previousFrames || (width > 0 && Volatile.Read(ref _lastDecodedWidth) != width) ||
+               (height > 0 && Volatile.Read(ref _lastDecodedHeight) != height))
+        {
+            if (!IsConnected) throw new IOException("视频连接在切换过程中断开。");
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds > 10) throw new TimeoutException("未收到切换后的新尺寸画面，请查看诊断日志。");
+            await Task.Delay(40);
+        }
+    }
     private double _decodeMilliseconds;
     private Timer? _feedbackTimer;
     private readonly object _feedbackGate = new();
@@ -87,7 +101,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         _firstFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _gpuUnavailable = false;
         Volatile.Write(ref _decoderStatus, PreferGpuDecoding ? "等待 GPU 解码初始化" : "CPU VP8");
-        _sessionLog.Write("session-start", new { process = Environment.ProcessId, codec = "VP8", decoder = "CPU", decodeQueueCapacity = 8 });
+        _sessionLog.Write("session-start", new { process = Environment.ProcessId, codec = "VP8", decoder = DecoderStatus, gpuPreferred = PreferGpuDecoding, decodeQueueCapacity = 8 });
         _previousStatsPackets = Interlocked.Read(ref _rtpPackets);
         _previousStatsBytes = Interlocked.Read(ref _rtpBytes);
         _previousStatsEncoded = EncodedFrames;
@@ -322,6 +336,8 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
 
     private void QueueDecodedFrame(VideoFrame frame)
     {
+        Volatile.Write(ref _lastDecodedWidth, frame.Width);
+        Volatile.Write(ref _lastDecodedHeight, frame.Height);
         _firstFrame.TrySetResult();
         Interlocked.Increment(ref _decodedFrames);
         Interlocked.Exchange(ref _lastDecodedTick, System.Diagnostics.Stopwatch.GetTimestamp());
@@ -343,7 +359,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
                 if (_gpuDecoder is null)
                 {
                     if (!keyframe) { lock (_decodeGate) _waitingForKeyframe = true; return; }
-                    var executable = GpuVp8Decoder.FindExecutable();
+                    var executable = GpuVp8Decoder.FindExecutable(GpuDecoderExecutable);
                     if (executable is null)
                     {
                         _gpuUnavailable = true;
