@@ -112,7 +112,13 @@ public partial class MainWindow : Window
     private async void ResolutionButton_Click(object sender, RoutedEventArgs e)
     {
         var preset = (sender as Button)?.Tag as string ?? "recommended";
-        await SendAndReportAsync(CommandTypes.SetResolution, new { preset });
+        await RunOperationAsync(async () =>
+        {
+            OperationStatus.Text = "正在切换分辨率…";
+            var response = await _control.SendAsync(CommandTypes.SetResolution, new { preset });
+            EnsureSuccess(response);
+            await StartVideoAsync();
+        });
     }
 
     private async void FlashButton_Click(object sender, RoutedEventArgs e)
@@ -201,8 +207,12 @@ public partial class MainWindow : Window
             var response = await _control.SendAsync(CommandTypes.Capture, new { returnImage = true });
             EnsureSuccess(response);
             var fileName = response.Payload.GetProperty("fileName").GetString() ?? $"ANT_{DateTime.Now:yyyyMMdd_HHmmss}.jpg";
-            var base64 = response.Payload.GetProperty("jpegBase64").GetString()
-                         ?? throw new InvalidDataException("手机未返回照片内容。 ");
+            var base64 = response.Payload.TryGetProperty("imageBase64", out var imageValue)
+                ? imageValue.GetString()
+                : response.Payload.TryGetProperty("jpegBase64", out var legacyValue)
+                    ? legacyValue.GetString()
+                    : null;
+            base64 ??= throw new InvalidDataException("手机未返回照片内容。 ");
             var directory = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
                 "Ant Mobile Camera");
