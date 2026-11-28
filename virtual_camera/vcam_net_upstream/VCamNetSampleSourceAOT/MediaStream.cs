@@ -44,23 +44,9 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             // otherwise Media Foundation negotiates a resolution the real frame
             // does not match and the picture has to be scaled on every frame,
             // which is slow and makes the picture stutter.
-            //
-            // The live frame wins. The configured size is only the fallback
-            // for the moment before the phone starts streaming.
-            var (configuredWidth, configuredHeight) = CameraOutputConfig.Read();
-            if (configuredWidth > 0 && configuredHeight > 0)
-            {
-                OutputWidth = configuredWidth;
-                OutputHeight = configuredHeight;
-            }
-
-            var (frameWidth, frameHeight) = _sharedFrames.CurrentFrameSize();
-            if (frameWidth > 0 && frameHeight > 0)
-            {
-                OutputWidth = frameWidth;
-                OutputHeight = frameHeight;
-            }
-            OutputSizeIsLive = true;
+            var (outputWidth, outputHeight) = ResolveOutputSize();
+            OutputWidth = outputWidth;
+            OutputHeight = outputHeight;
 
             _attributes.Set(Constants.MF_DEVICESTREAM_STREAM_CATEGORY, Constants.PINNAME_VIDEO_CAPTURE);
             _attributes.Set(Constants.MF_DEVICESTREAM_STREAM_ID, index);
@@ -122,6 +108,41 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
         }
     }
 
+    /// <summary>
+    /// Reads the picture size out of a media type.
+    ///
+    /// The size is stored as one 64 bit value that carries the width in the
+    /// lower and the height in the upper half, so it has to be unpacked.
+    /// </summary>
+    private static bool TryGetFrameSize(IMFMediaType type, out uint width, out uint height)
+    {
+        width = 0;
+        height = 0;
+        if (type.GetUINT64(Constants.MF_MT_FRAME_SIZE, out var packed).IsFailure) return false;
+        width = (uint)(packed & 0xFFFFFFFF);
+        height = (uint)(packed >> 32);
+        return width > 0 && height > 0;
+    }
+
+    /// <summary>
+    /// The size the virtual camera exposes, which is the size the receiver
+    /// publishes.
+    ///
+    /// The live frame wins, so the camera always shows the picture in the
+    /// resolution the phone really sends. The configured size is only the
+    /// fallback for the moment before the phone starts streaming.
+    /// </summary>
+    private (int Width, int Height) ResolveOutputSize()
+    {
+        var (frameWidth, frameHeight) = _sharedFrames.CurrentFrameSize();
+        if (frameWidth > 0 && frameHeight > 0) return (frameWidth, frameHeight);
+
+        var (configuredWidth, configuredHeight) = CameraOutputConfig.Read();
+        if (configuredWidth > 0 && configuredHeight > 0) return (configuredWidth, configuredHeight);
+
+        return (NUM_IMAGE_COLS, NUM_IMAGE_ROWS);
+    }
+
     public HRESULT Start(IMFMediaType? type)
     {
         var queue = _queue;
@@ -154,17 +175,15 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
         // The stream is started anyway, but the frames are written in the
         // size the consumer asked for, and the mismatch is logged, so the
         // user can see that the grabber has to be reopened.
-        if (type != null && type.GetSize(Constants.MF_MT_FRAME_SIZE, out var width, out var height).IsSuccess)
+        if (type != null && TryGetFrameSize(type, out var width, out var height))
         {
             if (width != (uint)OutputWidth || height != (uint)OutputHeight)
             {
                 ComHosting.Trace(
                     $"Requested size {width}x{height} does not match the published frame " +
                     $"{OutputWidth}x{OutputHeight}. The capture handle has to be reopened.");
-                _generator.EnsureRenderTarget(width, height).ThrowOnError();
                 OutputWidth = (int)width;
                 OutputHeight = (int)height;
-                OutputSizeIsLive = false;
             }
         }
 
