@@ -841,8 +841,12 @@ public partial class MainWindow : Window
                     if (values.TryGetProperty("framesPerSecond", out var fps)) descriptions.Add($"发送 {fps} fps");
                     if (values.TryGetProperty("qualityLimitationReason", out var reason)) descriptions.Add($"限制原因 {reason}");
                     if (values.TryGetProperty("encoderImplementation", out var encoder)) descriptions.Add($"编码器 {encoder}");
+                    if (values.TryGetProperty("targetBitrate", out var target) && target.TryGetDouble(out var targetBps)) descriptions.Add($"编码目标 {targetBps / 1000:F0} kbps");
                 }
                 if (type == "media-source" && values.TryGetProperty("framesPerSecond", out var captureFps)) descriptions.Add($"采集 {captureFps} fps");
+                if (type == "candidate-pair" && values.TryGetProperty("nominated", out var nominated) && nominated.ValueKind == JsonValueKind.True &&
+                    values.TryGetProperty("availableOutgoingBitrate", out var available) && available.TryGetDouble(out var availableBps))
+                    descriptions.Add($"带宽估计 {availableBps / 1000:F0} kbps");
             }
             PhoneDiagnosticsStatus.Text = descriptions.Count > 0 ? "手机：" + string.Join(" · ", descriptions) : "手机统计已读取，详细计数见复制诊断信息";
         }
