@@ -22,6 +22,8 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
     internal int OutputWidth { get; private set; } = NUM_IMAGE_COLS;
     internal int OutputHeight { get; private set; } = NUM_IMAGE_ROWS;
 
+    private readonly SharedFrameReader _sharedFrames = new();
+
     public MediaStream(MediaSource source, uint index)
     {
         try
@@ -30,11 +32,23 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             _attributes = new MFAttributes(nameof(MediaStream));
             _source = source;
 
+            // The output size has to match the frame the receiver publishes,
+            // otherwise Media Foundation negotiates a resolution the real frame
+            // does not match and the picture ends up letterboxed with black
+            // borders. The live frame wins; the configured size is only the
+            // fallback for the moment before the phone starts streaming.
             var (configuredWidth, configuredHeight) = CameraOutputConfig.Read();
             if (configuredWidth > 0 && configuredHeight > 0)
             {
                 OutputWidth = configuredWidth;
                 OutputHeight = configuredHeight;
+            }
+
+            var (frameWidth, frameHeight) = _sharedFrames.CurrentFrameSize();
+            if (frameWidth > 0 && frameHeight > 0)
+            {
+                OutputWidth = frameWidth;
+                OutputHeight = frameHeight;
             }
 
             _attributes.Set(Constants.MF_DEVICESTREAM_STREAM_CATEGORY, Constants.PINNAME_VIDEO_CAPTURE);
@@ -107,10 +121,17 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             return Constants.MF_E_SHUTDOWN;
         }
 
+        // Media Foundation negotiates the resolution once, when the stream
+        // starts. The phone may have changed its capture size in the meantime,
+        // so the live frame is checked again here and the media type is
+        // rewritten. A stale size makes the real frame get letterboxed with
+        // black borders in the consumer.
+        UpdateOutputSizeFromFrame();
+
+        allocator.Object.InitializeSampleAllocator(NUM_ALLOCATOR_SAMPLES, type).ThrowOnError();
+
         if (type != null)
         {
-            allocator.Object.InitializeSampleAllocator(NUM_ALLOCATOR_SAMPLES, type).ThrowOnError();
-
             type.GetGUID(Constants.MF_MT_SUBTYPE, out _format).ThrowOnError();
             ComHosting.Trace("Format: " + _format.GetName());
         }
@@ -123,6 +144,47 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
         _state = MF_STREAM_STATE.MF_STREAM_STATE_RUNNING;
         ComHosting.Trace("Started");
         return Constants.S_OK;
+    }
+
+    /// <summary>
+    /// Re-reads the size of the frame the receiver publishes and, when it
+    /// changed, rebuilds the media type so the negotiated resolution matches
+    /// the real frame.
+    /// </summary>
+    private void UpdateOutputSizeFromFrame()
+    {
+        var (frameWidth, frameHeight) = _sharedFrames.CurrentFrameSize();
+        if (frameWidth <= 0 || frameHeight <= 0) return;
+        if (frameWidth == OutputWidth && frameHeight == OutputHeight) return;
+
+        OutputWidth = frameWidth;
+        OutputHeight = frameHeight;
+
+        var descriptor = _descriptor;
+        if (descriptor == null) return;
+
+        try
+        {
+            Functions.MFCreateMediaType(out var rgbObj).ThrowOnError();
+            using var rgbType = new ComObject<IMFMediaType>(rgbObj);
+            rgbType.Set(Constants.MF_MT_MAJOR_TYPE, Constants.MFMediaType_Video);
+            rgbType.Set(Constants.MF_MT_SUBTYPE, Constants.MFVideoFormat_RGB32);
+            rgbType.SetSize(Constants.MF_MT_FRAME_SIZE, (uint)OutputWidth, (uint)OutputHeight);
+            rgbType.Set(Constants.MF_MT_DEFAULT_STRIDE, (uint)OutputWidth * 4u);
+            rgbType.Set(Constants.MF_MT_INTERLACE_MODE, (uint)MFVideoInterlaceMode.MFVideoInterlace_Progressive);
+            rgbType.Set(Constants.MF_MT_ALL_SAMPLES_INDEPENDENT, 1u);
+            rgbType.SetRatio(Constants.MF_MT_FRAME_RATE, 30, 1);
+            rgbType.Set(Constants.MF_MT_AVG_BITRATE, (uint)(OutputWidth * 4 * OutputHeight * 8 * 30));
+            rgbType.SetRatio(Constants.MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+
+            descriptor.Object.GetMediaTypeHandler(out var handlerObj).ThrowOnError();
+            using var handler = new ComObject<IMFMediaTypeHandler>(handlerObj);
+            handler.Object.SetCurrentMediaType(rgbType.Object).ThrowOnError();
+        }
+        catch (Exception e)
+        {
+            ComHosting.Trace(e.ToString());
+        }
     }
 
     public unsafe HRESULT Stop()
@@ -445,6 +507,7 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
         Interlocked.Exchange(ref _queue!, null)?.Dispose();
         Interlocked.Exchange(ref _allocator!, null)?.Dispose();
         Interlocked.Exchange(ref _generator!, null)?.Dispose();
+        _sharedFrames.Dispose();
         GC.SuppressFinalize(this);
     }
 

@@ -92,10 +92,30 @@ public sealed class SharedFrameWriter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Marks the shared frame as empty so the virtual camera stops showing the
+    /// last picture. The mapping stays open so a later reconnect can publish
+    /// again without recreating it.
+    /// </summary>
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            var writing = NextOddSequence();
+            _view.Write(8, writing);
+            WriteHeader(writing, 0, 0, 0, 0, 1);
+            _view.Flush();
+            _view.Write(8, writing + 1);
+            _sequence = writing + 1;
+        }
+    }
+
     private uint NextOddSequence()
     {
         var next = unchecked(_sequence + 1);
         return (next & 1) == 0 ? unchecked(next + 1) : next;
+
     }
 
     private void WriteHeader(uint sequence, int width, int height, int stride, int dataLength, uint status)

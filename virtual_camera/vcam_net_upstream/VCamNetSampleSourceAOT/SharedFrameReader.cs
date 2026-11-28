@@ -1,4 +1,6 @@
 using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 
 namespace VCamNetSampleSourceAOT;
 
@@ -21,6 +23,34 @@ internal sealed class SharedFrameReader : IDisposable
     private int _cachedWidth;
     private int _cachedHeight;
     private bool _hasFrame;
+
+    /// <summary>
+    /// The size of the frame the receiver is currently publishing. The virtual
+    /// camera uses it as its output size so Media Foundation negotiates a
+    /// resolution that matches the real frame. Without this the negotiated
+    /// size and the frame size drift apart and the frame has to be letterboxed.
+    /// </summary>
+    public (int Width, int Height) CurrentFrameSize()
+    {
+        if (!EnsureOpen()) return (0, 0);
+        try
+        {
+            var sequenceBefore = _view!.ReadUInt32(8);
+            if ((sequenceBefore & 1) != 0) return (0, 0);
+            if (_view.ReadUInt32(0) != Magic || _view.ReadUInt16(4) != Version || _view.ReadUInt32(44) != 0)
+                return (0, 0);
+
+            var width = checked((int)_view.ReadUInt32(12));
+            var height = checked((int)_view.ReadUInt32(16));
+            if (width is <= 0 or > 3840 || height is <= 0 or > 2160) return (0, 0);
+            return (width, height);
+        }
+        catch
+        {
+            Close();
+            return (0, 0);
+        }
+    }
 
     public bool TryReadBgra(int targetWidth, int targetHeight, out byte[] pixels)
     {
@@ -89,6 +119,15 @@ internal sealed class SharedFrameReader : IDisposable
     {
         var targetLength = checked(targetWidth * targetHeight * 4);
         if (_bgra.Length != targetLength) _bgra = new byte[targetLength];
+
+        // The virtual camera output size follows the real frame size, so the
+        // common case is a straight copy without any scaling or padding.
+        if (sourceWidth == targetWidth && sourceHeight == targetHeight)
+        {
+            CopyBgrToBgra(sourceWidth, sourceHeight, sourceStride, targetWidth);
+            return;
+        }
+
         Array.Clear(_bgra);
         for (var i = 3; i < _bgra.Length; i += 4) _bgra[i] = 255;
 
@@ -113,6 +152,16 @@ internal sealed class SharedFrameReader : IDisposable
                 _bgra[targetIndex + 2] = _source[sourceIndex + 2];
             }
         }
+    }
+
+    /// <summary>
+    /// Converts the BGR24 frame to BGRA without a per pixel loop. At 4K this
+    /// runs for every frame, so the per pixel version was the main reason the
+    /// picture stuttered.
+    /// </summary>
+    private void CopyBgrToBgra(int sourceWidth, int sourceHeight, int sourceStride, int targetWidth)
+    {
+        BgrToBgra.Convert(_source, sourceStride, _bgra, targetWidth * 4, sourceWidth, sourceHeight);
     }
 
     private bool ReturnCached(int targetWidth, int targetHeight, out byte[] pixels)

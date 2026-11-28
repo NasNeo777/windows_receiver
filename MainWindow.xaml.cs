@@ -9,6 +9,7 @@ using System.Windows.Threading;
 using Ant.MobileCamera.Receiver.Models;
 using Ant.MobileCamera.Receiver.Protocol;
 using Ant.MobileCamera.Receiver.Services;
+using SIPSorcery.Net;
 
 namespace Ant.MobileCamera.Receiver;
 
@@ -42,7 +43,7 @@ public partial class MainWindow : Window
         _discovery.DeviceSeen += Discovery_DeviceSeen;
         _receiver.FrameReady += Receiver_FrameReady;
         _receiver.ConnectionStateChanged += (_, state) =>
-            Dispatcher.BeginInvoke(() => OperationStatus.Text = $"视频连接：{state}");
+            Dispatcher.BeginInvoke(() => OnVideoConnectionStateChanged(state));
         _discovery.Start();
         Loaded += MainWindow_Loaded;
     }
@@ -152,9 +153,78 @@ public partial class MainWindow : Window
             await _control.ConnectAsync(device.Address, device.ControlPort);
             var response = await _control.SendAsync(CommandTypes.Capabilities);
             EnsureSuccess(response);
+            ApplyResolutionButtons(response.Payload);
             OperationStatus.Text = $"已连接 {device.Name}，正在建立视频…";
             await StartVideoAsync();
+            UpdateConnectionState(true);
         });
+    }
+
+    /// <summary>
+    /// Ends the video session and the control connection. The phone keeps
+    /// running, it simply stops sending frames, and connecting again later
+    /// starts a fresh session.
+    /// </summary>
+    private async void DisconnectButton_Click(object sender, RoutedEventArgs e)
+    {
+        await RunOperationAsync(async () =>
+        {
+            OperationStatus.Text = "正在断开连接…";
+            await DisconnectAsync();
+            OperationStatus.Text = "已断开连接";
+        });
+    }
+
+    private async Task DisconnectAsync()
+    {
+        // Ask the phone to stop streaming first so it releases the camera.
+        if (_control.IsConnected)
+        {
+            try
+            {
+                await _control.SendAsync(CommandTypes.StopStream, new { });
+            }
+            catch (Exception)
+            {
+                // The phone may already be gone; the local teardown still runs.
+            }
+        }
+
+        await _receiver.StopAsync();
+        await _control.DisconnectAsync();
+
+        Interlocked.Exchange(ref _latestFrame, null);
+        _previewBitmap = null;
+        PreviewImage.Source = null;
+        EmptyPreview.Visibility = Visibility.Visible;
+        CaptureResolutionText.Text = "采集 —";
+        PreviewResolutionText.Text = "预览 —";
+        _sharedFrames.Clear();
+        UpdateConnectionState(false);
+    }
+
+    private void UpdateConnectionState(bool connected)
+    {
+        ConnectButton.IsEnabled = !connected;
+        DisconnectButton.IsEnabled = connected;
+    }
+
+    /// <summary>
+    /// Reflects the video session state in the interface. A dropped session
+    /// leaves the phone control connection open, so the user can retry the
+    /// video without reconnecting from scratch.
+    /// </summary>
+    private void OnVideoConnectionStateChanged(RTCPeerConnectionState state)
+    {
+        OperationStatus.Text = $"视频连接：{state}";
+        if (state is RTCPeerConnectionState.failed
+            or RTCPeerConnectionState.disconnected
+            or RTCPeerConnectionState.closed)
+        {
+            EmptyPreview.Visibility = Visibility.Visible;
+            CaptureResolutionText.Text = "采集 —";
+            PreviewResolutionText.Text = "预览 —";
+        }
     }
 
     private async void CommandButton_Click(object sender, RoutedEventArgs e)
@@ -176,14 +246,53 @@ public partial class MainWindow : Window
 
     private async void ResolutionButton_Click(object sender, RoutedEventArgs e)
     {
-        var preset = (sender as Button)?.Tag as string ?? "recommended";
+        var preset = (sender as Button)?.Tag as string ?? "1080p";
         await RunOperationAsync(async () =>
         {
             OperationStatus.Text = "正在切换分辨率…";
             var response = await _control.SendAsync(CommandTypes.SetResolution, new { preset });
             EnsureSuccess(response);
+            ApplyResolutionButtons(response.Payload);
             await StartVideoAsync();
         });
+    }
+
+    /// <summary>
+    /// Builds the resolution buttons from the presets the phone reports, so a
+    /// new preset on the phone shows up here without touching this program.
+    /// </summary>
+    private void ApplyResolutionButtons(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object) return;
+        if (!payload.TryGetProperty("resolutionPresets", out var presetsElement) ||
+            presetsElement.ValueKind != JsonValueKind.Array) return;
+
+        var presets = presetsElement.EnumerateArray()
+            .Select(item => item.GetString())
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name!)
+            .ToList();
+        if (presets.Count == 0) return;
+
+        var active = payload.TryGetProperty("activeResolution", out var activeElement)
+            ? activeElement.GetString()
+            : null;
+
+        ResolutionPanel.Children.Clear();
+        for (var i = 0; i < presets.Count; i++)
+        {
+            var preset = presets[i];
+            var button = new Button
+            {
+                Content = preset,
+                Tag = preset,
+                MinWidth = 58,
+            };
+            button.Click += ResolutionButton_Click;
+            if (i > 0) button.Margin = new Thickness(6, 0, 0, 0);
+            button.Style = (Style)FindResource(preset == active ? "AccentButton" : "QuietButton");
+            ResolutionPanel.Children.Add(button);
+        }
     }
 
     private async void FlashButton_Click(object sender, RoutedEventArgs e)

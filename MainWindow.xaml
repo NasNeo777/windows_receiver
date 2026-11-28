@@ -141,6 +141,9 @@
         <StackPanel Grid.Row="3" Margin="0,16,0,0">
           <Button x:Name="ConnectButton" Content="连接所选设备" Style="{StaticResource AccentButton}"
                   Click="ConnectButton_Click" ToolTip="连接手机并开始实时视频" />
+          <Button x:Name="DisconnectButton" Content="断开连接" Style="{StaticResource QuietButton}"
+                  Click="DisconnectButton_Click" Margin="0,8,0,0" IsEnabled="False"
+                  ToolTip="断开与手机的连接并停止视频" />
           <TextBlock Text="手机与电脑需在同一局域网" Margin="0,10,0,0" HorizontalAlignment="Center"
                      Foreground="{StaticResource Muted}" FontSize="11" />
           <Border BorderBrush="{StaticResource Hairline}" BorderThickness="0,1,0,0" Margin="0,18,0,15" />
@@ -233,11 +236,7 @@
           </StackPanel>
           <StackPanel Grid.Column="2">
             <TextBlock Text="分辨率" Foreground="{StaticResource Muted}" FontSize="11" Margin="2,0,0,6" />
-            <StackPanel Orientation="Horizontal">
-              <Button Content="720p" Tag="low" Click="ResolutionButton_Click" Style="{StaticResource QuietButton}" />
-              <Button Content="1080p" Tag="recommended" Click="ResolutionButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" />
-              <Button Content="4K" Tag="max" Click="ResolutionButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" />
-            </StackPanel>
+            <StackPanel x:Name="ResolutionPanel" Orientation="Horizontal" />
           </StackPanel>
           <StackPanel Grid.Column="4">
             <TextBlock Text="补光" Foreground="{StaticResource Muted}" FontSize="11" Margin="2,0,0,6" />
