@@ -42,34 +42,6 @@ internal static class BgrToBgra
         Vector128.LoadUnsafe(ref MemoryMarshal.GetArrayDataReference(AlphaBytes));
 
     /// <summary>
-    /// Converts <paramref name="width"/> x <paramref name="height"/> pixels from
-    /// the BGR24 <paramref name="source"/> into the BGRA <paramref name="target"/>.
-    /// Both buffers are treated as row based, so a stride larger than the row
-    /// size is handled.
-    /// </summary>
-    public static void Convert(
-        byte[] source,
-        int sourceStride,
-        byte[] target,
-        int targetStride,
-        int width,
-        int height)
-    {
-        if (width <= 0 || height <= 0) return;
-
-        ref var sourceRef = ref MemoryMarshal.GetArrayDataReference(source);
-        ref var targetRef = ref MemoryMarshal.GetArrayDataReference(target);
-
-        if (Ssse3.IsSupported)
-        {
-            ConvertVectorized(ref sourceRef, ref targetRef, sourceStride, targetStride, width, height);
-            return;
-        }
-
-        ConvertScalar(ref sourceRef, ref targetRef, sourceStride, targetStride, width, height);
-    }
-
-    /// <summary>
     /// Converts into a native buffer, which is what a Media Foundation sample
     /// uses. Going straight into the sample avoids copying the whole picture
     /// through an intermediate array on every frame.
@@ -103,28 +75,30 @@ internal static class BgrToBgra
         int targetStride,
         int width,
         int height)
-    {
-        for (var y = 0; y < height; y++)
         {
-            var sourceRow = sourcePtr + (long)y * sourceStride;
-            var targetRow = target + (long)y * targetStride;
-            var x = 0;
-            for (; x + 4 <= width; x += 4)
+            for (var y = 0; y < height; y++)
             {
-                // The load is intentionally unaligned: four pixels are twelve
-                // bytes, so the group does not line up with a vector.
-                var packed = Vector128.LoadUnsafe(sourceRow + x * 3);
-                var shuffled = Ssse3.Shuffle(packed, ShuffleMask);
-                var converted = (shuffled | AlphaMask).AsByte();
-                converted.StoreUnsafe(targetRow + x * 4);
-            }
+                var sourceRow = sourcePtr + (long)y * sourceStride;
+                var targetRow = target + (long)y * targetStride;
+                var x = 0;
+                for (; x + 4 <= width; x += 4)
+                {
+                    // The load is intentionally unaligned: four pixels are twelve
+                    // bytes, so the group does not line up with a vector.
+                    ref var sourceAt = ref Unsafe.AsRef<byte>(sourceRow + x * 3);
+                    var packed = Vector128.LoadUnsafe(ref sourceAt);
+                    var shuffled = Ssse3.Shuffle(packed, ShuffleMask);
+                    var converted = (shuffled | AlphaMask).AsByte();
+                    ref var targetAt = ref Unsafe.AsRef<byte>(targetRow + x * 4);
+                    converted.StoreUnsafe(ref targetAt);
+                }
 
-            for (; x < width; x++)
-            {
-                WritePixel(targetRow, targetRow + x * 4, sourceRow, sourceRow + x * 3);
+                for (; x < width; x++)
+                {
+                    WritePixel(targetRow, targetRow + x * 4, sourceRow, sourceRow + x * 3);
+                }
             }
         }
-    }
 
     private static unsafe void ConvertScalar(
         byte* sourcePtr,

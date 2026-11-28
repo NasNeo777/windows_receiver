@@ -378,7 +378,7 @@ public class FrameGenerator : IDisposable
     /// cropped, so the picture never gets black borders.
     /// </summary>
     private unsafe void WriteBgra(
-        byte* target,
+        nint target,
         int targetCapacity,
         byte[] source,
         int sourceWidth,
@@ -389,9 +389,10 @@ public class FrameGenerator : IDisposable
         var targetHeight = (int)_height;
         if (targetWidth <= 0 || targetHeight <= 0) return;
 
+        var targetPtr = (byte*)target;
         if (sourceWidth == targetWidth && sourceHeight == targetHeight)
         {
-            BgrToBgra.ConvertToPointer(source, sourceStride, target, targetWidth * 4, sourceWidth, sourceHeight);
+            BgrToBgra.ConvertToPointer(source, sourceStride, targetPtr, targetWidth * 4, sourceWidth, sourceHeight);
             return;
         }
 
@@ -407,7 +408,7 @@ public class FrameGenerator : IDisposable
             {
                 var sourceY = Math.Clamp((int)((y - offsetY) * sourceHeight / (double)drawHeight), 0, sourceHeight - 1);
                 var sourceRow = sourcePtr + (long)sourceY * sourceStride;
-                var targetRow = target + (long)y * targetWidth * 4;
+                var targetRow = targetPtr + (long)y * targetWidth * 4;
                 for (var x = 0; x < targetWidth; x++)
                 {
                     var sourceX = Math.Clamp((int)((x - offsetX) * sourceWidth / (double)drawWidth), 0, sourceWidth - 1);
