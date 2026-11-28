@@ -1,0 +1,16 @@
+bin/
+obj/
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.VC.db
+*.VC.VC.opendb
+CMakeSettings.json
+out/
+artifacts/
+packages/
+Thumbs.db
+.DS_Store
+

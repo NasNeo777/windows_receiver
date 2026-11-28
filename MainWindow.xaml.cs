@@ -1,0 +1,156 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using Ant.MobileCamera.Receiver.Models;
+using Ant.MobileCamera.Receiver.Protocol;
+using Ant.MobileCamera.Receiver.Services;
+
+namespace Ant.MobileCamera.Receiver;
+
+public partial class MainWindow : Window
+{
+    private readonly DeviceDiscoveryService _discovery = new();
+    private readonly ControlClient _control = new();
+    private readonly Dictionary<string, DiscoveredDevice> _byId = [];
+
+    public ObservableCollection<DiscoveredDevice> Devices { get; } = [];
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        DataContext = this;
+        _discovery.DeviceSeen += Discovery_DeviceSeen;
+        _discovery.Start();
+    }
+
+    private void Discovery_DeviceSeen(object? sender, DiscoveredDevice incoming)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (!_byId.TryGetValue(incoming.Id, out var existing))
+            {
+                _byId.Add(incoming.Id, incoming);
+                Devices.Add(incoming);
+            }
+            else
+            {
+                existing.Name = incoming.Name;
+                existing.Platform = incoming.Platform;
+                existing.Address = incoming.Address;
+                existing.ControlPort = incoming.ControlPort;
+                existing.Capabilities = incoming.Capabilities;
+                existing.LastSeen = incoming.LastSeen;
+                existing.IsOnline = true;
+            }
+            DiscoveryStatus.Text = $"已发现 {Devices.Count} 台设备";
+        });
+    }
+
+    private async void ConnectButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (DeviceList.SelectedItem is not DiscoveredDevice device)
+        {
+            OperationStatus.Text = "请先选择一台设备。";
+            return;
+        }
+        await RunOperationAsync(async () =>
+        {
+            OperationStatus.Text = $"正在连接 {device.Name}…";
+            await _control.ConnectAsync(device.Address, device.ControlPort);
+            var response = await _control.SendAsync(CommandTypes.Capabilities);
+            EnsureSuccess(response);
+            OperationStatus.Text = $"已连接 {device.Name} · {FormatPayload(response.Payload)}";
+        });
+    }
+
+    private async void CommandButton_Click(object sender, RoutedEventArgs e)
+    {
+        var command = (sender as Button)?.Tag as string;
+        if (command == "capabilities")
+        {
+            await SendAndReportAsync(CommandTypes.Capabilities);
+            return;
+        }
+        if (command == "capture") await CaptureAsync();
+    }
+
+    private async void SwitchCamera_Click(object sender, RoutedEventArgs e)
+    {
+        var lens = (sender as Button)?.Tag as string ?? "back";
+        await SendAndReportAsync(CommandTypes.SwitchCamera, new { lens });
+    }
+
+    private async void ResolutionButton_Click(object sender, RoutedEventArgs e)
+    {
+        var preset = (sender as Button)?.Tag as string ?? "recommended";
+        await SendAndReportAsync(CommandTypes.SetResolution, new { preset });
+    }
+
+    private async void FlashButton_Click(object sender, RoutedEventArgs e)
+    {
+        var mode = (sender as Button)?.Tag as string ?? "off";
+        await SendAndReportAsync(CommandTypes.SetFlash, new { mode });
+    }
+
+    private async Task SendAndReportAsync(string type, object? payload = null)
+    {
+        await RunOperationAsync(async () =>
+        {
+            var response = await _control.SendAsync(type, payload);
+            EnsureSuccess(response);
+            OperationStatus.Text = $"命令成功 · {FormatPayload(response.Payload)}";
+        });
+    }
+
+    private async Task CaptureAsync()
+    {
+        await RunOperationAsync(async () =>
+        {
+            OperationStatus.Text = "正在拍照…";
+            var response = await _control.SendAsync(CommandTypes.Capture, new { returnImage = true });
+            EnsureSuccess(response);
+            var fileName = response.Payload.GetProperty("fileName").GetString() ?? $"ANT_{DateTime.Now:yyyyMMdd_HHmmss}.jpg";
+            var base64 = response.Payload.GetProperty("jpegBase64").GetString()
+                         ?? throw new InvalidDataException("手机未返回照片内容。 ");
+            var directory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+                "Ant Mobile Camera");
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, Path.GetFileName(fileName));
+            await File.WriteAllBytesAsync(path, Convert.FromBase64String(base64));
+            OperationStatus.Text = $"照片已保存：{path}";
+        });
+    }
+
+    private async Task RunOperationAsync(Func<Task> operation)
+    {
+        try
+        {
+            await operation();
+        }
+        catch (Exception error)
+        {
+            OperationStatus.Text = $"操作失败：{error.Message}";
+        }
+    }
+
+    private static void EnsureSuccess(CommandResponse response)
+    {
+        if (!response.Success)
+            throw new InvalidOperationException($"{response.ErrorCode}: {response.ErrorMessage}");
+    }
+
+    private static string FormatPayload(JsonElement payload) =>
+        payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? "完成" : payload.GetRawText();
+
+    protected override async void OnClosed(EventArgs e)
+    {
+        _discovery.DeviceSeen -= Discovery_DeviceSeen;
+        await _control.DisposeAsync();
+        await _discovery.DisposeAsync();
+        base.OnClosed(e);
+    }
+}
+
