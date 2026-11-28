@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     private bool _cameraChangeInProgress;
     private volatile bool _previewVisible = true;
     private readonly DispatcherTimer _diagnosticsTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer _saveFeedbackTimer = new() { Interval = TimeSpan.FromSeconds(2.4) };
     private long _renderedFrames;
     private long _previousDecoded;
     private long _previousEncoded;
@@ -65,6 +66,11 @@ public partial class MainWindow : Window
             Volatile.Write(ref _frameProcessingError, error.Message);
         _diagnosticsTimer.Tick += (_, _) => UpdateDiagnostics();
         _diagnosticsTimer.Start();
+        _saveFeedbackTimer.Tick += (_, _) =>
+        {
+            _saveFeedbackTimer.Stop();
+            SaveFeedback.Visibility = Visibility.Collapsed;
+        };
         _tray = new TrayService(
             () => Dispatcher.Invoke(() => { Show(); WindowState = WindowState.Normal; Activate(); }),
             () => Dispatcher.Invoke(Hide),
@@ -455,7 +461,7 @@ public partial class MainWindow : Window
             var frame = Volatile.Read(ref _lastFrame);
             if (frame is null) throw new InvalidOperationException("还没有收到画面。 ");
             var path = await Task.Run(() => _captureSave.SaveFrame(frame));
-            OperationStatus.Text = $"画面已保存（{frame.Width}×{frame.Height}）：{path}";
+            ShowSaveFeedback(path, frame.Width, frame.Height);
         });
     }
 
@@ -504,7 +510,7 @@ public partial class MainWindow : Window
         try
         {
             var path = _captureSave.SaveFrame(frame);
-            OperationStatus.Text = $"画面已保存（{frame.Width}×{frame.Height}）：{path}";
+            ShowSaveFeedback(path, frame.Width, frame.Height);
         }
         catch (Exception error)
         {
@@ -543,9 +549,20 @@ public partial class MainWindow : Window
             return;
         }
 
-        await Dispatcher.InvokeAsync(() =>
-            OperationStatus.Text = $"画面已保存（{frame.Width}×{frame.Height}）：{path}");
+        await Dispatcher.InvokeAsync(() => ShowSaveFeedback(path, frame.Width, frame.Height));
         await _control.SendEventAckAsync(received.Name, true, path, received.RequestId);
+    }
+
+    /// <summary>Plays Windows save feedback and keeps a visible confirmation over the preview.</summary>
+    private void ShowSaveFeedback(string path, int? width = null, int? height = null)
+    {
+        var dimensions = width > 0 && height > 0 ? $" · {width}×{height}" : "";
+        SaveFeedbackText.Text = $"已保存{dimensions} · {Path.GetFileName(path)}";
+        SaveFeedback.Visibility = Visibility.Visible;
+        _saveFeedbackTimer.Stop();
+        _saveFeedbackTimer.Start();
+        System.Media.SystemSounds.Asterisk.Play();
+        OperationStatus.Text = $"画面已保存{dimensions}：{path}";
     }
 
     private async void ToggleOrientationAsync()
@@ -775,7 +792,7 @@ public partial class MainWindow : Window
             Directory.CreateDirectory(directory);
             var path = Path.Combine(directory, Path.GetFileName(fileName));
             await File.WriteAllBytesAsync(path, Convert.FromBase64String(base64));
-            OperationStatus.Text = $"照片已保存：{path}";
+            ShowSaveFeedback(path);
         });
     }
 

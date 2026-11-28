@@ -240,6 +240,17 @@
               <TextBlock x:Name="PreviewResolutionText" Text="预览 —" Foreground="#9DA6AE" FontSize="12" />
             </StackPanel>
           </Border>
+          <Border x:Name="SaveFeedback" Visibility="Collapsed" IsHitTestVisible="False"
+                  VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="20"
+                  Background="#E61B332D" BorderBrush="#603FD0B5" BorderThickness="1"
+                  CornerRadius="10" Padding="16,10">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="✓" Foreground="#63E6C9" FontSize="19" FontWeight="SemiBold"
+                         VerticalAlignment="Center" Margin="0,0,10,0" />
+              <TextBlock x:Name="SaveFeedbackText" Text="画面已保存" Foreground="#F4FFFC"
+                         FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </StackPanel>
+          </Border>
         </Grid>
       </Border>
 
