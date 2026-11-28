@@ -6,12 +6,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PlatformTarget>x64</PlatformTarget>
-    <AssemblyName>Ant.MobileCamera.Receiver</AssemblyName>
+    <AssemblyName>AntCamera</AssemblyName>
     <RootNamespace>Ant.MobileCamera.Receiver</RootNamespace>
     <ApplicationIcon>Assets\Brand\AntCamera.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets\Brand\app-icon-master.png" />
+    <Resource Include="Assets\Brand\app-icon-sidebar.png" />
     <Compile Remove="virtual_camera\**\*.cs" />
     <EmbeddedResource Remove="virtual_camera\**\*" />
     <None Remove="virtual_camera\**\*" />

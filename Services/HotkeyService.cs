@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows.Input;
+using System.Windows.Interop;
 
 namespace Ant.MobileCamera.Receiver.Services;
 

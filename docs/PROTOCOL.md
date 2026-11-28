@@ -7,3 +7,14 @@
 - 所有命令使用唯一 `requestId` 关联响应。
 - Windows 的画面放大缩小是本地预览功能，不发送摄像头变焦命令。
 
+## 命令
+
+- `device.getCapabilities`：返回镜头、档位、方向与真实采集尺寸（`captureWidth` / `captureHeight`）。
+- `camera.switch`：切换镜头，`{"lens": "back" | "front"}`。
+- `camera.setResolution`：切换分辨率档位，`{"preset": "low" | "recommended" | "max"}`。
+- `camera.setOrientation`：切换画面方向，`{"orientation": "portrait" | "landscape"}`；手机会按方向重开摄像头。
+- `camera.setFlash`：设置补光，`{"mode": "off" | "auto" | "always" | "torch"}`。
+- `camera.capture`：拍照，可选 `{"returnImage": true}` 返回 base64 图像。
+- `stream.start` / `stream.stop`：启停 WebRTC 视频。
+- `ping`：连通性探测。
+

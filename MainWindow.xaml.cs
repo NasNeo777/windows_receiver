@@ -28,7 +28,10 @@ public partial class MainWindow : Window
     private WriteableBitmap? _previewBitmap;
     private int _renderScheduled;
     private string _orientation = "portrait";
-    private bool _hotkeysRegistered;
+    private int _lastCaptureWidth;
+    private int _lastCaptureHeight;
+    private int _cameraOutputWidth;
+    private int _cameraOutputHeight;
 
     public ObservableCollection<DiscoveredDevice> Devices { get; } = [];
 
@@ -189,6 +192,128 @@ public partial class MainWindow : Window
         await SendAndReportAsync(CommandTypes.SetFlash, new { mode });
     }
 
+    private async void OrientationButton_Click(object sender, RoutedEventArgs e)
+    {
+        var orientation = (sender as Button)?.Tag as string ?? "portrait";
+        await RunOperationAsync(async () =>
+        {
+            OperationStatus.Text = "正在切换画面方向…";
+            var response = await _control.SendAsync(CommandTypes.SetOrientation, new { orientation });
+            EnsureSuccess(response);
+            _orientation = orientation;
+            UpdateOrientationButtons();
+            await StartVideoAsync();
+        });
+    }
+
+    private async void SaveFrameButton_Click(object sender, RoutedEventArgs e)
+    {
+        await RunOperationAsync(async () =>
+        {
+            var frame = Volatile.Read(ref _latestFrame);
+            if (frame is null) throw new InvalidOperationException("还没有收到画面。 ");
+            var path = await Task.Run(() => _captureSave.SaveFrame(frame));
+            OperationStatus.Text = $"画面已保存（{frame.Width}×{frame.Height}）：{path}";
+        });
+    }
+
+    private void SettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SettingsDialog(_captureSave.Load()) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        _captureSave.Save(dialog.Result);
+        ApplySettingsToUi();
+        RegisterHotkeys();
+    }
+
+    private void ApplySettingsToUi()
+    {
+        var settings = _captureSave.Load();
+        CaptureDirectoryText.Text = settings.CaptureDirectory;
+        SaveHotkeyText.Text = settings.SaveHotkey;
+        OrientationHotkeyText.Text = settings.ToggleOrientationHotkey;
+    }
+
+    private void RegisterHotkeys()
+    {
+        _hotkeys.UnregisterAll();
+        var settings = _captureSave.Load();
+        try
+        {
+            _hotkeys.Register(settings.SaveHotkey, () => Dispatcher.BeginInvoke(SaveLatestFrame));
+            _hotkeys.Register(settings.ToggleOrientationHotkey, () => Dispatcher.BeginInvoke(ToggleOrientationAsync));
+        }
+        catch (Exception error)
+        {
+            OperationStatus.Text = $"快捷键注册失败：{error.Message}";
+        }
+    }
+
+    private void SaveLatestFrame()
+    {
+        var frame = Volatile.Read(ref _latestFrame);
+        if (frame is null)
+        {
+            OperationStatus.Text = "还没有收到画面，无法保存。";
+            return;
+        }
+        try
+        {
+            var path = _captureSave.SaveFrame(frame);
+            OperationStatus.Text = $"画面已保存（{frame.Width}×{frame.Height}）：{path}";
+        }
+        catch (Exception error)
+        {
+            OperationStatus.Text = $"保存失败：{error.Message}";
+        }
+    }
+
+    private async void ToggleOrientationAsync()
+    {
+        var next = _orientation == "portrait" ? "landscape" : "portrait";
+        await RunOperationAsync(async () =>
+        {
+            var response = await _control.SendAsync(CommandTypes.SetOrientation, new { orientation = next });
+            EnsureSuccess(response);
+            _orientation = next;
+            UpdateOrientationButtons();
+            await StartVideoAsync();
+        });
+    }
+
+    private void UpdateOrientationButtons()
+    {
+        PortraitOrientationButton.Style = _orientation == "portrait"
+            ? (Style)FindResource("AccentButton")
+            : (Style)FindResource("QuietButton");
+        LandscapeOrientationButton.Style = _orientation == "landscape"
+            ? (Style)FindResource("AccentButton")
+            : (Style)FindResource("QuietButton");
+    }
+
+    /// <summary>
+    /// Keeps the virtual camera output size equal to the real capture size and
+    /// restarts the camera session so Media Foundation renegotiates.
+    /// </summary>
+    private async Task SyncCameraOutputSizeAsync()
+    {
+        var frame = Volatile.Read(ref _latestFrame);
+        if (frame is null) return;
+        await ApplyCameraOutputSizeAsync(frame.Width, frame.Height);
+    }
+
+    private async Task ApplyCameraOutputSizeAsync(int width, int height)
+    {
+        if (width <= 0 || height <= 0) return;
+        if (_cameraOutputWidth == width && _cameraOutputHeight == height) return;
+        _cameraOutputWidth = width;
+        _cameraOutputHeight = height;
+        _cameraOutputConfig.Write(width, height);
+        if (!_virtualCameraInstaller.IsInstalled) return;
+        _virtualCamera.Dispose();
+        await Task.Run(_virtualCamera.Start);
+    }
+
     private async Task SendAndReportAsync(string type, object? payload = null)
     {
         await RunOperationAsync(async () =>
@@ -222,6 +347,12 @@ public partial class MainWindow : Window
     {
         _sharedFrames.Publish(frame);
         Interlocked.Exchange(ref _latestFrame, frame);
+        if (_lastCaptureWidth != frame.Width || _lastCaptureHeight != frame.Height)
+        {
+            _lastCaptureWidth = frame.Width;
+            _lastCaptureHeight = frame.Height;
+            Dispatcher.BeginInvoke(SyncCameraOutputSizeAsync);
+        }
         if (Interlocked.Exchange(ref _renderScheduled, 1) != 0) return;
         Dispatcher.BeginInvoke(RenderLatestFrame, DispatcherPriority.Render);
     }
@@ -251,6 +382,11 @@ public partial class MainWindow : Window
                 frame.Stride,
                 0);
             EmptyPreview.Visibility = Visibility.Collapsed;
+            var previewSize = PreviewImage.ActualWidth > 0 && PreviewImage.ActualHeight > 0
+                ? $"{frame.Width}×{frame.Height}"
+                : $"{frame.Width}×{frame.Height}";
+            CaptureResolutionText.Text = $"采集 {frame.Width}×{frame.Height}";
+            PreviewResolutionText.Text = $"预览 {previewSize}";
             OperationStatus.Text = $"实时画面 · {frame.Width}×{frame.Height} · 固定镜头 1.0×";
         }
         finally
@@ -315,6 +451,7 @@ public partial class MainWindow : Window
         await _discovery.DisposeAsync();
         _sharedFrames.Dispose();
         _virtualCamera.Dispose();
+        _hotkeys.Dispose();
         base.OnClosed(e);
     }
 }
