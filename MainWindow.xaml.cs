@@ -23,10 +23,17 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _diagnosticsTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private long _renderedFrames;
     private long _previousDecoded;
+    private long _previousEncoded;
     private long _previousRendered;
     private long _previousSampleTime = System.Diagnostics.Stopwatch.GetTimestamp();
     private double _publishMilliseconds;
     private string? _frameProcessingError;
+    private readonly DateTime _diagnosticSessionStarted = DateTime.UtcNow;
+    private bool _phoneStatsSupported;
+    private bool _phoneStatsBusy;
+    private int _diagnosticTicks;
+    private long _phoneStatsGeneration;
+    private string _phoneStatsJson = "未取得手机统计";
     private readonly DeviceDiscoveryService _discovery = new();
     private readonly ControlClient _control = new();
     private readonly WebRtcReceiverService _receiver = new();
@@ -234,6 +241,10 @@ public partial class MainWindow : Window
 
     private async Task DisconnectAsync()
     {
+        _phoneStatsGeneration++;
+        _phoneStatsSupported = false;
+        _phoneStatsJson = "未连接手机";
+        PhoneDiagnosticsStatus.Text = "手机统计：未连接";
         // Ask the phone to stop streaming first so it releases the camera.
         if (_control.IsConnected)
         {
@@ -327,6 +338,8 @@ public partial class MainWindow : Window
     private void ApplyResolutionButtons(JsonElement payload)
     {
         if (payload.ValueKind != JsonValueKind.Object) return;
+        _phoneStatsSupported = payload.TryGetProperty("supportsStreamStats", out var statsSupport) && statsSupport.ValueKind == JsonValueKind.True;
+        if (!_phoneStatsSupported) PhoneDiagnosticsStatus.Text = "手机统计：手机端版本不支持，请更新手机端";
         if (!payload.TryGetProperty("resolutionPresets", out var presetsElement) ||
             presetsElement.ValueKind != JsonValueKind.Array) return;
 
@@ -760,18 +773,22 @@ public partial class MainWindow : Window
             var text = $"Ant Camera {DateTimeOffset.Now:O}\n程序：{AppContext.BaseDirectory}\n{DiagnosticsStatus.Text}\n解码：CPU VP8；预览：WPF；发布：BGR24\n";
             using var registration = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
                 @"SOFTWARE\Classes\CLSID\{570b1532-4fcb-472f-ae37-b5daf86abfd4}\InprocServer32");
-            text += $"虚拟相机：{registration?.GetValue(null)}\n";
+            text += $"虚拟相机：{registration?.GetValue(null)}\n本次 APP 启动：{_diagnosticSessionStarted:O}\n手机统计：{_phoneStatsJson}\n";
             var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Ant Mobile Camera");
             if (Directory.Exists(directory))
             {
                 var logs = new DirectoryInfo(directory).GetFiles("capture-*.log")
-                    .OrderByDescending(file => file.LastWriteTimeUtc).Take(2);
+                    .Where(file => file.LastWriteTimeUtc >= _diagnosticSessionStarted)
+                    .OrderByDescending(file => file.LastWriteTimeUtc).Take(2).ToArray();
+                if (logs.Length == 0) text += "本次 APP 启动后没有新的虚拟相机日志；未附加历史日志。\n";
                 foreach (var log in logs)
                 {
                     using var stream = new FileStream(log.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                     if (stream.Length > 32768) stream.Seek(-32768, SeekOrigin.End);
                     using var reader = new StreamReader(stream);
-                    text += $"\n日志：{log.Name}\n{reader.ReadToEnd()}\n";
+                    var currentLines = reader.ReadToEnd().Split('\n').Where(line =>
+                        line.Length >= 28 && DateTimeOffset.TryParse(line[..28], out var time) && time.UtcDateTime >= _diagnosticSessionStarted);
+                    text += $"\n日志：{log.Name}（仅本次 APP 启动后的记录）\n{string.Join('\n', currentLines)}\n";
                 }
             }
             Clipboard.SetText(text);
@@ -782,19 +799,61 @@ public partial class MainWindow : Window
 
     private void UpdateDiagnostics()
     {
+        if (++_diagnosticTicks % 3 == 0 && _phoneStatsSupported && _control.IsConnected && !_phoneStatsBusy)
+            _ = RefreshPhoneDiagnosticsAsync();
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
         var seconds = System.Diagnostics.Stopwatch.GetElapsedTime(_previousSampleTime, now).TotalSeconds;
         var decoded = _receiver.DecodedFrames;
+        var encoded = _receiver.EncodedFrames;
         var rendered = Interlocked.Read(ref _renderedFrames);
         var frame = Volatile.Read(ref _lastFrame);
         var age = frame is null ? "无帧" : $"距最近发布帧 {(DateTimeOffset.UtcNow - frame.ReceivedAt).TotalSeconds:F1}s";
         var preview = _previewVisible ? $"预览 {(rendered - _previousRendered) / Math.Max(seconds, 0.001):F1} fps" : "预览已暂停（后台）";
-        DiagnosticsStatus.Text = $"解码 {(decoded - _previousDecoded) / Math.Max(seconds, 0.001):F1} fps · {preview} · {age} · 发布 {Volatile.Read(ref _publishMilliseconds):F1}ms";
+        DiagnosticsStatus.Text = $"收流 {(encoded - _previousEncoded) / Math.Max(seconds, 0.001):F1} fps · 解码 {(decoded - _previousDecoded) / Math.Max(seconds, 0.001):F1} fps ({_receiver.DecodeMilliseconds:F1}ms) · {preview} · {age} · 发布 {Volatile.Read(ref _publishMilliseconds):F1}ms";
         var error = Volatile.Read(ref _frameProcessingError);
         if (error is not null) DiagnosticsStatus.Text += $"\n帧处理失败：{error}";
         _previousDecoded = decoded;
+        _previousEncoded = encoded;
         _previousRendered = rendered;
         _previousSampleTime = now;
+    }
+
+    private async Task RefreshPhoneDiagnosticsAsync()
+    {
+        _phoneStatsBusy = true;
+        var generation = _phoneStatsGeneration;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var response = await _control.SendAsync(CommandTypes.StreamStats, cancellationToken: timeout.Token);
+            if (generation != _phoneStatsGeneration) return;
+            EnsureSuccess(response);
+            _phoneStatsJson = response.Payload.GetRawText();
+            var descriptions = new List<string>();
+            if (response.Payload.TryGetProperty("reports", out var reports))
+            foreach (var report in reports.EnumerateArray())
+            {
+                if (!report.TryGetProperty("values", out var values)) continue;
+                var type = report.GetProperty("type").GetString();
+                if (type == "outbound-rtp")
+                {
+                    if (values.TryGetProperty("framesPerSecond", out var fps)) descriptions.Add($"发送 {fps} fps");
+                    if (values.TryGetProperty("qualityLimitationReason", out var reason)) descriptions.Add($"限制原因 {reason}");
+                    if (values.TryGetProperty("encoderImplementation", out var encoder)) descriptions.Add($"编码器 {encoder}");
+                }
+                if (type == "media-source" && values.TryGetProperty("framesPerSecond", out var captureFps)) descriptions.Add($"采集 {captureFps} fps");
+            }
+            PhoneDiagnosticsStatus.Text = descriptions.Count > 0 ? "手机：" + string.Join(" · ", descriptions) : "手机统计已读取，详细计数见复制诊断信息";
+        }
+        catch (Exception error)
+        {
+            if (generation == _phoneStatsGeneration)
+            {
+                _phoneStatsJson = $"手机统计失败：{error.Message}";
+                PhoneDiagnosticsStatus.Text = _phoneStatsJson;
+            }
+        }
+        finally { _phoneStatsBusy = false; }
     }
 
     private async Task CleanupAsync()

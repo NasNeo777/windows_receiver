@@ -9,6 +9,7 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
 
     internal MFAttributes _attributes; // if we derive from it, C#/WinRT doesn't see it for some reason
     private readonly Lock _lock = new();
+    private IComObject<IMFMediaEvent>? _forwardedEvent;
     private readonly MediaSource _source;
     private IComObject<IMFMediaEventQueue>? _queue;
     private IComObject<IMFStreamDescriptor>? _descriptor;
@@ -17,16 +18,16 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
     private Guid _format;
     private FrameGenerator _generator = new();
     private long _requestCount;
+    private readonly Queue<(long Id, nint Token)> _pendingSamples = new();
+    private Timer? _sampleTimer;
+    private bool _disposed;
+    private const long SampleDuration = 333333;
+    private long _nextSampleTime;
 
     // The receiver publishes the phone capture size here. The virtual camera
     // exposes the same resolution so HALCON receives the real frame size.
     internal int OutputWidth { get; private set; } = NUM_IMAGE_COLS;
     internal int OutputHeight { get; private set; } = NUM_IMAGE_ROWS;
-
-    // The size the consumer was told about. It is compared with the size the
-    // receiver publishes, so a change is only reported once.
-    private int _publishedWidth;
-    private int _publishedHeight;
 
     private readonly SharedFrameReader _sharedFrames = new();
 
@@ -37,6 +38,8 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             ArgumentNullException.ThrowIfNull(source);
             _attributes = new MFAttributes(nameof(MediaStream));
             _source = source;
+            CaptureDiagnostics.Write($"stream-created dll={ComHosting.DllPath}");
+            _sampleTimer = new Timer(_ => ProcessPendingSample(), null, Timeout.Infinite, Timeout.Infinite);
 
             // The output size has to match the frame the receiver publishes,
             // otherwise Media Foundation negotiates a resolution the real frame
@@ -45,8 +48,6 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             var (outputWidth, outputHeight) = ResolveOutputSize();
             OutputWidth = outputWidth;
             OutputHeight = outputHeight;
-            _publishedWidth = outputWidth;
-            _publishedHeight = outputHeight;
 
             _attributes.Set(Constants.MF_DEVICESTREAM_STREAM_CATEGORY, Constants.PINNAME_VIDEO_CAPTURE);
             _attributes.Set(Constants.MF_DEVICESTREAM_STREAM_ID, index);
@@ -109,84 +110,6 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
     }
 
     /// <summary>
-    /// Rebuilds the media types the consumer negotiates against, so they
-    /// offer the size the phone really sends.
-    ///
-    /// The consumer keeps the media type it picked when it opened the camera,
-    /// so a size change has to be pushed to it. The media type handler of the
-    /// stream holds the type that is offered, and it is replaced with one
-    /// that carries the new size.
-    /// </summary>
-    private void UpdateAdvertisedSize(int width, int height)
-    {
-        var descriptor = _descriptor;
-        if (descriptor == null) return;
-
-        try
-        {
-            Functions.MFCreateMediaType(out var rgbObj).ThrowOnError();
-            using var rgbType = new ComObject<IMFMediaType>(rgbObj);
-            rgbType.Set(Constants.MF_MT_MAJOR_TYPE, Constants.MFMediaType_Video);
-            rgbType.Set(Constants.MF_MT_SUBTYPE, Constants.MFVideoFormat_RGB32);
-            rgbType.SetSize(Constants.MF_MT_FRAME_SIZE, (uint)width, (uint)height);
-            rgbType.Set(Constants.MF_MT_DEFAULT_STRIDE, (uint)width * 4u);
-            rgbType.Set(Constants.MF_MT_INTERLACE_MODE, (uint)MFVideoInterlaceMode.MFVideoInterlace_Progressive);
-            rgbType.Set(Constants.MF_MT_ALL_SAMPLES_INDEPENDENT, 1u);
-            rgbType.SetRatio(Constants.MF_MT_FRAME_RATE, 30, 1);
-            rgbType.Set(Constants.MF_MT_AVG_BITRATE, (uint)(width * 4 * height * 8 * 30));
-            rgbType.SetRatio(Constants.MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-
-            // The handler holds the type that is offered to the consumer.
-            // Replacing it makes the consumer pick up the new size when it
-            // renegotiates.
-            descriptor.Object.GetMediaTypeHandler(out var obj).ThrowOnError();
-            using var handler = new ComObject<IMFMediaTypeHandler>(obj);
-            handler.Object.SetCurrentMediaType(rgbType.Object).ThrowOnError();
-
-            // The size the frames are written in stays the size the consumer
-            // negotiated. It only changes when the consumer renegotiates and
-            // the stream is started again, so the render target and the
-            // frames always match the sample buffers.
-        }
-        catch (Exception error)
-        {
-            ComHosting.Trace("Could not update the advertised size: " + error);
-        }
-    }
-
-    /// <summary>
-    /// Tells the consumer that the size of the picture changed.
-    ///
-    /// The consumer holds the media type it negotiated when it opened the
-    /// camera. When the phone changes the capture size, that media type is
-    /// outdated, and the picture would have to be scaled into the old size on
-    /// every frame. Sending the format change event makes the consumer
-    /// renegotiate, so it picks up the size the phone really sends.
-    /// </summary>
-    private void NotifyFormatChangedIfNeeded(IComObject<IMFMediaEventQueue> queue)
-    {
-        var (frameWidth, frameHeight) = _sharedFrames.CurrentFrameSize();
-        if (frameWidth <= 0 || frameHeight <= 0) return;
-        if (frameWidth == _publishedWidth && frameHeight == _publishedHeight) return;
-
-        _publishedWidth = frameWidth;
-        _publishedHeight = frameHeight;
-
-        // The media type the consumer will renegotiate against has to offer
-        // the new size, otherwise the consumer picks the old one again.
-        UpdateAdvertisedSize(frameWidth, frameHeight);
-
-        ComHosting.Trace(
-            $"The published frame changed to {frameWidth}x{frameHeight}. " +
-            "The consumer is told to renegotiate.");
-        queue.Object.QueueEventParamVar(
-            (uint)MF_EVENT_TYPE.MEStreamFormatChanged,
-            Guid.Empty,
-            Constants.S_OK,
-            0);
-    }
-
-    /// <summary>
     /// Reads the picture size out of a media type.
     ///
     /// The size is stored as one 64 bit value that carries the width in the
@@ -223,6 +146,21 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
 
     public HRESULT Start(IMFMediaType? type)
     {
+        lock (_lock) return StartCore(type);
+    }
+
+    private HRESULT StartCore(IMFMediaType? type)
+    {
+        if (_disposed) return Constants.MF_E_SHUTDOWN;
+        if (type == null)
+        {
+            if (_descriptor == null) return Constants.MF_E_SHUTDOWN;
+            _descriptor.Object.GetMediaTypeHandler(out var handlerObject).ThrowOnError();
+            using var handler = new ComObject<IMFMediaTypeHandler>(handlerObject);
+            handler.Object.GetCurrentMediaType(out var typeObject).ThrowOnError();
+            using var currentType = new ComObject<IMFMediaType>(typeObject);
+            return StartCore(currentType.Object);
+        }
         var queue = _queue;
         var allocator = _allocator;
         if (queue == null || allocator == null)
@@ -271,12 +209,21 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
 
         queue.Object.QueueEventParamVar((uint)MF_EVENT_TYPE.MEStreamStarted, Guid.Empty, Constants.S_OK, 0).ThrowOnError();
         _state = MF_STREAM_STATE.MF_STREAM_STATE_RUNNING;
+        _nextSampleTime = Functions.MFGetSystemTime();
+        if (_pendingSamples.Count > 0) _sampleTimer?.Change(0, Timeout.Infinite);
         ComHosting.Trace("Started");
         return Constants.S_OK;
     }
 
-    public unsafe HRESULT Stop()
+    public HRESULT Stop()
     {
+        lock (_lock) return StopCore();
+    }
+
+    private HRESULT StopCore()
+    {
+        _sampleTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        ClearPendingSamples();
         var queue = _queue;
         var allocator = _allocator;
         if (queue == null || allocator == null)
@@ -331,54 +278,40 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
 
     public HRESULT BeginGetEvent(IMFAsyncCallback callback, nint state)
     {
-        //ComHosting.Trace($"callback:{callback} state:{state}");
-        try
+        IComObject<IMFMediaEventQueue>? lease;
+        lock (_lock)
         {
-            lock (_lock)
-            {
-                var queue = _queue;
-                if (queue == null)
-                {
-                    ComHosting.Trace($"MF_E_SHUTDOWN");
-                    return Constants.MF_E_SHUTDOWN;
-                }
-
-                var hr = queue.Object.BeginGetEvent(callback, state);
-                //ComHosting.Trace($" => {hr}");
-                return hr;
-            }
+            if (_queue == null) { return Constants.MF_E_SHUTDOWN; }
+            lease = DirectN.Extensions.Com.ComObject.FromPointer<IMFMediaEventQueue>(
+                DirectN.Extensions.Com.ComObject.GetOrCreateComInstance(_queue));
         }
-        catch (Exception e)
+        using (lease)
         {
-            ComHosting.Trace(e.ToString());
-            throw;
+            if (lease == null) { return Constants.MF_E_SHUTDOWN; }
+            var hr = lease.Object.BeginGetEvent(callback, state);
+            return hr;
         }
     }
 
     public HRESULT EndGetEvent(IMFAsyncResult result, out IMFMediaEvent evt)
     {
-        //ComHosting.Trace($"result:{result}");
-        try
+        IComObject<IMFMediaEventQueue>? lease;
+        lock (_lock)
         {
-            lock (_lock)
-            {
-                var queue = _queue;
-                if (queue == null)
-                {
-                    evt = null!;
-                    ComHosting.Trace($"MF_E_SHUTDOWN");
-                    return Constants.MF_E_SHUTDOWN;
-                }
-
-                var hr = queue.Object.EndGetEvent(result, out evt);
-                //ComHosting.Trace($" evt {evt}=> {hr}");
-                return hr;
-            }
+            if (_queue == null) { evt = null!; return Constants.MF_E_SHUTDOWN; }
+            lease = DirectN.Extensions.Com.ComObject.FromPointer<IMFMediaEventQueue>(
+                DirectN.Extensions.Com.ComObject.GetOrCreateComInstance(_queue));
         }
-        catch (Exception e)
+        using (lease)
         {
-            ComHosting.Trace(e.ToString());
-            throw;
+            if (lease == null) { evt = null!; return Constants.MF_E_SHUTDOWN; }
+            var hr = lease.Object.EndGetEvent(result, out evt);
+            // Keep the current out object alive through native marshalling.
+            // The next event retrieval releases this local reference; native
+            // consumers retain their own references to the previous event.
+            if (!hr.IsError && evt != null)
+                Interlocked.Exchange(ref _forwardedEvent, new ComObject<IMFMediaEvent>(evt))?.Dispose();
+            return hr;
         }
     }
 
@@ -396,7 +329,10 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
         using (lease)
         {
             if (lease == null) { evt = null!; return Constants.MF_E_SHUTDOWN; }
-            return lease.Object.GetEvent((uint)flags, out evt);
+            var hr = lease.Object.GetEvent((uint)flags, out evt);
+            if (!hr.IsError && evt != null)
+                Interlocked.Exchange(ref _forwardedEvent, new ComObject<IMFMediaEvent>(evt))?.Dispose();
+            return hr;
         }
     }
 
@@ -502,66 +438,106 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
 
     public HRESULT RequestSample(nint token)
     {
-        var request = Interlocked.Increment(ref _requestCount);
-        var stage = "enter";
-        var trace = request <= 32 || request % 300 == 0;
-        if (trace) CaptureDiagnostics.Write($"request={request} stage={stage} frames={_generator.FrameCount}");
-        //ComHosting.Trace($"token:{token}");
-        try
+        lock (_lock)
         {
-            lock (_lock)
+            if (_disposed || _queue == null || _allocator == null) return Constants.MF_E_SHUTDOWN;
+            if (_state != MF_STREAM_STATE.MF_STREAM_STATE_RUNNING) return Constants.MF_E_INVALIDREQUEST;
+            if (_pendingSamples.Count >= 64) return Constants.MF_E_NOTACCEPTING;
+            if (token != 0) Marshal.AddRef(token);
+            var request = Interlocked.Increment(ref _requestCount);
+            _pendingSamples.Enqueue((request, token));
+            if (_pendingSamples.Count == 1) ScheduleNextSample();
+            return Constants.S_OK;
+        }
+    }
+
+    private void ScheduleNextSample()
+    {
+        if (_disposed || _state != MF_STREAM_STATE.MF_STREAM_STATE_RUNNING || _pendingSamples.Count == 0) return;
+        var delay = Math.Max(0, (_nextSampleTime - Functions.MFGetSystemTime() + 9999) / 10000);
+        _sampleTimer?.Change((int)Math.Min(delay, 1000), Timeout.Infinite);
+    }
+
+    private void ClearPendingSamples()
+    {
+        while (_pendingSamples.TryDequeue(out var request))
+            if (request.Token != 0) Marshal.Release(request.Token);
+    }
+
+    private void ProcessPendingSample()
+    {
+        lock (_lock)
+        {
+            if (_disposed || _state != MF_STREAM_STATE.MF_STREAM_STATE_RUNNING || _pendingSamples.Count == 0) return;
+            var request = _pendingSamples.Peek();
+            var stage = "allocate";
+            var trace = request.Id <= 32 || request.Id % 300 == 0;
+            var completed = false;
+            try
             {
                 var queue = _queue;
                 var allocator = _allocator;
-                if (allocator == null || queue == null)
-                    return Constants.MF_E_SHUTDOWN;
-
-                stage = "allocate";
-                if (trace) CaptureDiagnostics.Write($"request={request} stage={stage}");
-                allocator.Object.AllocateSample(out var sample).ThrowOnError();
-
-                using var inputSample = new ComObject<IMFSample>(sample);
-                sample.SetSampleTime(Functions.MFGetSystemTime()).ThrowOnError();
-                sample.SetSampleDuration(333333).ThrowOnError();
-
-                // The phone can change the capture size while the consumer
-                // holds the camera open. The consumer keeps the media type it
-                // negotiated, so it keeps the old size. Telling it that the
-                // format changed makes it renegotiate and pick up the size
-                // the phone really sends.
-                // Keep this session's negotiated format. The receiver UI asks
-                // the user to reopen the grabber after a resolution change;
-                // Generate scales incoming frames into the current sample size.
-
-                stage = "generate";
-                if (trace) CaptureDiagnostics.Write($"request={request} stage={stage}");
-                using var outputSample = _generator.Generate(inputSample, _format);
-                if (token != 0)
+                if (queue == null || allocator == null) return;
+                if (trace) CaptureDiagnostics.Write($"request={request.Id} stage=allocate pending={_pendingSamples.Count}");
+                var hr = allocator.Object.AllocateSample(out var sample);
+                if (hr == Constants.MF_E_SAMPLEALLOCATOR_EMPTY)
                 {
-                    outputSample.Object.SetUnknown(Constants.MFSampleExtension_Token, token).ThrowOnError();
+                    // Backpressure is temporary. Keep both request and token;
+                    // retry on a later tick, allowing the consumer to release.
+                    CaptureDiagnostics.Write($"request={request.Id} stage=backpressure pending={_pendingSamples.Count}");
+                    return;
                 }
-
-                stage = "queue";
-                DirectN.Extensions.Com.ComObject.WithComInstance(outputSample, unk =>
+                hr.ThrowOnError();
+                using var inputSample = new ComObject<IMFSample>(sample);
+                var now = Functions.MFGetSystemTime();
+                sample.SetSampleTime(now).ThrowOnError();
+                sample.SetSampleDuration(SampleDuration).ThrowOnError();
+                stage = "generate";
+                if (trace) CaptureDiagnostics.Write($"request={request.Id} stage=generate");
+                var outputSample = _generator.Generate(inputSample, _format);
+                try
                 {
-                    queue.Object.QueueEventParamUnk((uint)MF_EVENT_TYPE.MEMediaSample, Guid.Empty, Constants.S_OK, unk).ThrowOnError();
-                });
-
-                if (trace) CaptureDiagnostics.Write($"request={request} stage=done");
-                // Sample ownership is handled by the COM wrappers and queue.
-                // Forced collections here pause other work in the camera host.
-                return Constants.S_OK;
+                    if (request.Token != 0) outputSample.Object.SetUnknown(Constants.MFSampleExtension_Token, request.Token).ThrowOnError();
+                    stage = "queue";
+                    DirectN.Extensions.Com.ComObject.WithComInstance(outputSample, unknown =>
+                        queue.Object.QueueEventParamUnk((uint)MF_EVENT_TYPE.MEMediaSample, Guid.Empty, Constants.S_OK, unknown).ThrowOnError());
+                }
+                finally
+                {
+                    // Generate normally returns inputSample itself. Own it once.
+                    if (!ReferenceEquals(outputSample, inputSample)) outputSample.Dispose();
+                }
+                completed = true;
+                if (trace) CaptureDiagnostics.Write($"request={request.Id} stage=done sampleTime={now}");
             }
-        }
-        catch (Exception e)
-        {
-            CaptureDiagnostics.Write($"request={request} stage={stage} error={e}");
-            ComHosting.Trace(e.ToString());
-            throw;
+            catch (Exception error)
+            {
+                completed = true;
+                CaptureDiagnostics.Write($"request={request.Id} stage={stage} error={error}");
+                // An accepted async request must fail through the event queue.
+                _queue?.Object.QueueEventParamVar((uint)MF_EVENT_TYPE.MEError, Guid.Empty, new HRESULT(error.HResult), 0);
+            }
+            finally
+            {
+                if (completed)
+                {
+                    _pendingSamples.Dequeue();
+                    if (request.Token != 0) Marshal.Release(request.Token);
+                }
+                // Never burst ten samples into the downstream pool. Use the
+                // advertised frame interval, including when allocation retries.
+                _nextSampleTime = Math.Max(_nextSampleTime + SampleDuration, Functions.MFGetSystemTime() + 10000);
+                ScheduleNextSample();
+            }
         }
     }
 
     public HRESULT SetStreamState(MF_STREAM_STATE value)
+    {
+        lock (_lock) return SetStreamStateCore(value);
+    }
+
+    private HRESULT SetStreamStateCore(MF_STREAM_STATE value)
     {
         ComHosting.Trace($"value:{value}");
         try
@@ -581,9 +557,17 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                         }
 
                         _state = value;
+                        _sampleTimer?.Change(Timeout.Infinite, Timeout.Infinite);
                         break;
 
                     case MF_STREAM_STATE.MF_STREAM_STATE_RUNNING:
+                        if (_state == MF_STREAM_STATE.MF_STREAM_STATE_PAUSED)
+                        {
+                            _state = value;
+                            _nextSampleTime = Functions.MFGetSystemTime();
+                            ScheduleNextSample();
+                            return Constants.S_OK;
+                        }
                         return Start(null);
 
                     default:
@@ -602,13 +586,22 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
 
     public void Dispose()
     {
-        ComHosting.Trace();
-        Interlocked.Exchange(ref _attributes!, null)?.Dispose();
-        Interlocked.Exchange(ref _descriptor!, null)?.Dispose();
-        Interlocked.Exchange(ref _queue!, null)?.Dispose();
-        Interlocked.Exchange(ref _allocator!, null)?.Dispose();
-        Interlocked.Exchange(ref _generator!, null)?.Dispose();
-        _sharedFrames.Dispose();
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _sampleTimer?.Dispose();
+            _sampleTimer = null;
+            ClearPendingSamples();
+            _queue?.Object.Shutdown();
+            Interlocked.Exchange(ref _forwardedEvent, null)?.Dispose();
+            Interlocked.Exchange(ref _attributes!, null)?.Dispose();
+            Interlocked.Exchange(ref _descriptor!, null)?.Dispose();
+            Interlocked.Exchange(ref _queue!, null)?.Dispose();
+            Interlocked.Exchange(ref _allocator!, null)?.Dispose();
+            Interlocked.Exchange(ref _generator!, null)?.Dispose();
+            _sharedFrames.Dispose();
+        }
         GC.SuppressFinalize(this);
     }
 

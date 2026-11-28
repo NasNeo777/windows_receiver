@@ -16,6 +16,7 @@ internal static class CommandTypes
     public const string SetFlash = "camera.setFlash";
     public const string StartStream = "stream.start";
     public const string StopStream = "stream.stop";
+    public const string StreamStats = "stream.stats";
     public const string Ping = "ping";
 }
 

@@ -15,7 +15,11 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     private Channel<VideoFrame>? _frames;
     private Task? _frameConsumer;
     private long _decodedFrames;
+    private long _encodedFrames;
+    private double _decodeMilliseconds;
     public long DecodedFrames => Interlocked.Read(ref _decodedFrames);
+    public long EncodedFrames => Interlocked.Read(ref _encodedFrames);
+    public double DecodeMilliseconds => Volatile.Read(ref _decodeMilliseconds);
     public event EventHandler<Exception>? FrameProcessingFailed;
 
     public event EventHandler<VideoFrame>? FrameReady;
@@ -50,7 +54,13 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             videoEndPoint.GetVideoSinkFormats(),
             MediaStreamStatusEnum.RecvOnly);
         peer.addTrack(videoTrack);
-        peer.OnVideoFrameReceived += videoEndPoint.GotVideoFrame;
+        peer.OnVideoFrameReceived += (endpoint, timestamp, encoded, format) =>
+        {
+            Interlocked.Increment(ref _encodedFrames);
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            try { videoEndPoint.GotVideoFrame(endpoint, timestamp, encoded, format); }
+            finally { Volatile.Write(ref _decodeMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds); }
+        };
         peer.OnVideoFormatsNegotiated += formats =>
             videoEndPoint.SetVideoSinkFormat(formats.First());
         peer.onconnectionstatechange += state =>

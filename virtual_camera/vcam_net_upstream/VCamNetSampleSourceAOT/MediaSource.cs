@@ -12,6 +12,7 @@ public partial class MediaSource :
     IDisposable
 {
     private readonly Lock _lock = new();
+    private IComObject<IMFMediaEvent>? _forwardedEvent;
     private readonly MFAttributes _attributes; // if we derive from it, C#/WinRT doesn't see it for some reason
     private readonly MediaStream[] _streams;
     private ComObject<IMFMediaEventQueue>? _queue;
@@ -84,27 +85,18 @@ public partial class MediaSource :
 
     public HRESULT BeginGetEvent(IMFAsyncCallback callback, nint state)
     {
-        //ComHosting.Trace($"callback:{callback} state:{state}");
-        try
+        IComObject<IMFMediaEventQueue>? lease;
+        lock (_lock)
         {
-            lock (_lock)
-            {
-                var queue = _queue;
-                if (queue == null)
-                {
-                    ComHosting.Trace($"MF_E_SHUTDOWN");
-                    return Constants.MF_E_SHUTDOWN;
-                }
-
-                var hr = queue.Object.BeginGetEvent(callback, state);
-                //ComHosting.Trace($" => {hr}");
-                return hr;
-            }
+            if (_queue == null) { return Constants.MF_E_SHUTDOWN; }
+            lease = DirectN.Extensions.Com.ComObject.FromPointer<IMFMediaEventQueue>(
+                DirectN.Extensions.Com.ComObject.GetOrCreateComInstance(_queue));
         }
-        catch (Exception e)
+        using (lease)
         {
-            ComHosting.Trace(e.ToString());
-            throw;
+            if (lease == null) { return Constants.MF_E_SHUTDOWN; }
+            var hr = lease.Object.BeginGetEvent(callback, state);
+            return hr;
         }
     }
 
@@ -136,28 +128,23 @@ public partial class MediaSource :
 
     public HRESULT EndGetEvent(IMFAsyncResult result, out IMFMediaEvent evt)
     {
-        //ComHosting.Trace($"pResult:{result}");
-        try
+        IComObject<IMFMediaEventQueue>? lease;
+        lock (_lock)
         {
-            lock (_lock)
-            {
-                var queue = _queue;
-                if (queue == null)
-                {
-                    evt = null!;
-                    ComHosting.Trace($"MF_E_SHUTDOWN");
-                    return Constants.MF_E_SHUTDOWN;
-                }
-
-                var hr = queue.Object.EndGetEvent(result, out evt);
-                //ComHosting.Trace($" evt:{evt} => {hr}");
-                return hr;
-            }
+            if (_queue == null) { evt = null!; return Constants.MF_E_SHUTDOWN; }
+            lease = DirectN.Extensions.Com.ComObject.FromPointer<IMFMediaEventQueue>(
+                DirectN.Extensions.Com.ComObject.GetOrCreateComInstance(_queue));
         }
-        catch (Exception e)
+        using (lease)
         {
-            ComHosting.Trace(e.ToString());
-            throw;
+            if (lease == null) { evt = null!; return Constants.MF_E_SHUTDOWN; }
+            var hr = lease.Object.EndGetEvent(result, out evt);
+            // Keep the current out object alive through native marshalling.
+            // The next event retrieval releases this local reference; native
+            // consumers retain their own references to the previous event.
+            if (!hr.IsError && evt != null)
+                Interlocked.Exchange(ref _forwardedEvent, new ComObject<IMFMediaEvent>(evt))?.Dispose();
+            return hr;
         }
     }
 
@@ -218,7 +205,10 @@ public partial class MediaSource :
         using (lease)
         {
             if (lease == null) { evt = null!; return Constants.MF_E_SHUTDOWN; }
-            return lease.Object.GetEvent((uint)flags, out evt);
+            var hr = lease.Object.GetEvent((uint)flags, out evt);
+            if (!hr.IsError && evt != null)
+                Interlocked.Exchange(ref _forwardedEvent, new ComObject<IMFMediaEvent>(evt))?.Dispose();
+            return hr;
         }
     }
 
@@ -564,6 +554,7 @@ public partial class MediaSource :
 
     public void Dispose()
     {
+        Interlocked.Exchange(ref _forwardedEvent, null)?.Dispose();
         ComHosting.Trace();
         _streams?.Dispose();
         _attributes?.Dispose();
