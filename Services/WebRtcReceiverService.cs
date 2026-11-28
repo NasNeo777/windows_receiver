@@ -17,6 +17,15 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     private long _decodedFrames;
     private long _encodedFrames;
     private double _decodeMilliseconds;
+    private Timer? _feedbackTimer;
+    private readonly object _feedbackGate = new();
+    private TransportFeedback _transportFeedback = new();
+    private int _transportExtensionId;
+    private uint _remoteVideoSsrc;
+    private long _feedbackReports;
+    private string _feedbackStatus = "未协商";
+    public string FeedbackStatus => Volatile.Read(ref _feedbackStatus);
+    public long FeedbackReports => Interlocked.Read(ref _feedbackReports);
     public long DecodedFrames => Interlocked.Read(ref _decodedFrames);
     public long EncodedFrames => Interlocked.Read(ref _encodedFrames);
     public double DecodeMilliseconds => Volatile.Read(ref _decodeMilliseconds);
@@ -53,7 +62,26 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         var videoTrack = new MediaStreamTrack(
             videoEndPoint.GetVideoSinkFormats(),
             MediaStreamStatusEnum.RecvOnly);
+        videoTrack.HeaderExtensions[3] = new TransportWideCCExtension(3);
         peer.addTrack(videoTrack);
+        peer.OnRtpPacketReceived += (_, media, packet) =>
+        {
+            if (media != SDPMediaTypesEnum.video) return;
+            lock (_feedbackGate)
+            {
+                if (_transportExtensionId == 0) return;
+                var sequence = TransportFeedback.ReadSequence(packet.Header.ExtensionProfile, packet.Header.ExtensionPayload, _transportExtensionId);
+                if (sequence is null) return;
+                if (_remoteVideoSsrc != packet.Header.SyncSource)
+                {
+                    _remoteVideoSsrc = packet.Header.SyncSource;
+                    _transportFeedback = new TransportFeedback();
+                }
+                var received = packet.Header.ReceivedTime;
+                var microseconds = received == default ? DateTime.UtcNow.Ticks / 10 : received.ToUniversalTime().Ticks / 10;
+                _transportFeedback.Record(sequence.Value, microseconds);
+            }
+        };
         peer.OnVideoFrameReceived += (endpoint, timestamp, encoded, format) =>
         {
             Interlocked.Increment(ref _encodedFrames);
@@ -70,6 +98,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
 
         _peerConnection = peer;
         _videoEndPoint = videoEndPoint;
+        _feedbackTimer = new Timer(_ => SendTransportFeedback(peer), null, 100, 100);
 
         var offer = peer.createOffer();
         await peer.setLocalDescription(offer);
@@ -84,7 +113,36 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         var result = peer.SetRemoteDescription(SdpType.answer, answer);
         if (result != SetDescriptionResultEnum.OK)
             throw new InvalidOperationException($"无法应用 WebRTC answer：{result}");
+        var videoSection = false;
+        lock (_feedbackGate)
+        {
+            _transportExtensionId = 0;
+            foreach (var line in answerSdp.Split('\n').Select(line => line.Trim()))
+            {
+                if (line.StartsWith("m=")) videoSection = line.StartsWith("m=video ");
+                if (!videoSection || !line.StartsWith("a=extmap:") || !line.Contains("transport-wide-cc")) continue;
+                var id = line[9..].Split(' ', '/')[0];
+                if (int.TryParse(id, out var parsed) && parsed is > 0 and <= 255) _transportExtensionId = parsed;
+            }
+            Volatile.Write(ref _feedbackStatus, _transportExtensionId > 0 ? $"TWCC 已协商 ext={_transportExtensionId}" : "对端未协商 TWCC");
+        }
         return Task.CompletedTask;
+    }
+
+    private void SendTransportFeedback(RTCPeerConnection peer)
+    {
+        try
+        {
+            lock (_feedbackGate)
+            {
+                if (!ReferenceEquals(peer, _peerConnection) || _transportExtensionId == 0 || _remoteVideoSsrc == 0) return;
+                var report = _transportFeedback.Build(peer.VideoRtcpSession?.Ssrc ?? 0, _remoteVideoSsrc);
+                if (report is null) return;
+                peer.SendRtcpRaw(SDPMediaTypesEnum.video, report);
+                Interlocked.Increment(ref _feedbackReports);
+            }
+        }
+        catch (Exception error) { Volatile.Write(ref _feedbackStatus, $"TWCC 发送失败：{error.Message}"); }
     }
 
     private void OnDecodedFrame(
@@ -109,6 +167,16 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
 
     public async Task StopAsync()
     {
+        var feedbackTimer = Interlocked.Exchange(ref _feedbackTimer, null);
+        if (feedbackTimer is not null) await feedbackTimer.DisposeAsync();
+        lock (_feedbackGate)
+        {
+            _transportExtensionId = 0;
+            _remoteVideoSsrc = 0;
+            _transportFeedback = new TransportFeedback();
+            Interlocked.Exchange(ref _feedbackReports, 0);
+            Volatile.Write(ref _feedbackStatus, "未协商");
+        }
         var peer = Interlocked.Exchange(ref _peerConnection, null);
         var video = Interlocked.Exchange(ref _videoEndPoint, null);
         if (video is not null)

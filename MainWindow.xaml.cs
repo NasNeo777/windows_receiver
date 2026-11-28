@@ -810,6 +810,7 @@ public partial class MainWindow : Window
         var age = frame is null ? "无帧" : $"距最近发布帧 {(DateTimeOffset.UtcNow - frame.ReceivedAt).TotalSeconds:F1}s";
         var preview = _previewVisible ? $"预览 {(rendered - _previousRendered) / Math.Max(seconds, 0.001):F1} fps" : "预览已暂停（后台）";
         DiagnosticsStatus.Text = $"收流 {(encoded - _previousEncoded) / Math.Max(seconds, 0.001):F1} fps · 解码 {(decoded - _previousDecoded) / Math.Max(seconds, 0.001):F1} fps ({_receiver.DecodeMilliseconds:F1}ms) · {preview} · {age} · 发布 {Volatile.Read(ref _publishMilliseconds):F1}ms";
+        DiagnosticsStatus.Text += $"\n{_receiver.FeedbackStatus} · 反馈报告 {_receiver.FeedbackReports}";
         var error = Volatile.Read(ref _frameProcessingError);
         if (error is not null) DiagnosticsStatus.Text += $"\n帧处理失败：{error}";
         _previousDecoded = decoded;
