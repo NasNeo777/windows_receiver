@@ -11,6 +11,7 @@ CMakeSettings.json
 out/
 artifacts/
 packages/
+deploy.ps1
 Thumbs.db
 .DS_Store
 
