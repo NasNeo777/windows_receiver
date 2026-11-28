@@ -43,5 +43,6 @@ internal static class CameraOutputConfig
     }
 
     public static bool IsValid(int width, int height) =>
-        width is >= 64 and <= 3840 && height is >= 64 and <= 2160 && (width & 1) == 0 && (height & 1) == 0;
+        width is >= 64 and <= 3840 && height is >= 64 and <= 3840 &&
+        (long)width * height <= 3840L * 2160 && (width & 1) == 0 && (height & 1) == 0;
 }

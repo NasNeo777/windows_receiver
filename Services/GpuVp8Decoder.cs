@@ -16,6 +16,7 @@ internal sealed class GpuVp8Decoder : IAsyncDisposable
     public int Width { get; }
     public int Height { get; }
     public Exception? Failure { get; private set; }
+    public string ErrorText => _error;
     public long DecodedFrames { get; private set; }
 
     public static string? FindExecutable()
@@ -49,15 +50,18 @@ internal sealed class GpuVp8Decoder : IAsyncDisposable
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
         };
-        foreach (var argument in new[] { "-hide_banner", "-loglevel", "error", "-nostdin", "-probesize", "32", "-analyzeduration", "0",
-            "-hwaccel", "cuda", "-c:v", "vp8_cuvid", "-surfaces", "8", "-f", "ivf", "-i", "pipe:0",
-            "-an", "-sn", "-fps_mode", "passthrough", "-threads", "2", "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1" })
+        foreach (var argument in new[] { "-hide_banner", "-loglevel", "error", "-nostdin", "-probesize", "32", "-analyzeduration", "1", "-fpsprobesize", "0", "-flags", "low_delay",
+            "-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-c:v", "vp8_cuvid", "-surfaces", "8", "-f", "ivf", "-i", "pipe:0",
+            "-an", "-sn", "-vf", "hwdownload,format=nv12", "-fps_mode", "passthrough", "-threads", "2", "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1" })
             start.ArgumentList.Add(argument);
         _process = Process.Start(start) ?? throw new InvalidOperationException("无法启动 FFmpeg GPU 解码器。");
         _errors = Task.Run(async () =>
         {
             while (await _process.StandardError.ReadLineAsync() is { } line)
-                _error = (line.Length > 1000 ? line[..1000] : line);
+            {
+                var text = _error + "\n" + line;
+                _error = text.Length > 8192 ? text[^8192..] : text;
+            }
         });
         _reader = Task.Run(async () =>
         {

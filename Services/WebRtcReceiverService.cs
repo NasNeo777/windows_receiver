@@ -18,6 +18,14 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     private sealed record EncodedFrame(IPEndPoint Endpoint, uint Timestamp, byte[] Data, VideoFormat Format, long Arrived);
     private Channel<EncodedFrame>? _decodeQueue;
     private Task? _decoderTask;
+    private GpuVp8Decoder? _gpuDecoder;
+    private bool _gpuUnavailable;
+    private string _decoderStatus = "CPU VP8";
+    private TaskCompletionSource _firstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public Task WaitForFirstFrameAsync(TimeSpan timeout) => _firstFrame.Task.WaitAsync(timeout);
+    public bool PreferGpuDecoding { get; set; } = true;
+    public string DecoderStatus => Volatile.Read(ref _decoderStatus);
+    public string DecodeTimingLabel => _gpuDecoder is null ? "解码" : "提交";
     private readonly object _decodeGate = new();
     private bool _waitingForKeyframe;
     private long _lastKeyframeRequest;
@@ -76,6 +84,9 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     private async Task<string> CreateOfferCoreAsync()
     {
         _sessionLog = new ReceiverDiagnosticsLog();
+        _firstFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _gpuUnavailable = false;
+        Volatile.Write(ref _decoderStatus, PreferGpuDecoding ? "等待 GPU 解码初始化" : "CPU VP8");
         _sessionLog.Write("session-start", new { process = Environment.ProcessId, codec = "VP8", decoder = "CPU", decodeQueueCapacity = 8 });
         _previousStatsPackets = Interlocked.Read(ref _rtpPackets);
         _previousStatsBytes = Interlocked.Read(ref _rtpBytes);
@@ -122,7 +133,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
                 var queuedTicks = started - frame.Arrived;
                 ObserveMax(ref _queueMaxTicks, queuedTicks);
                 Volatile.Write(ref _decodeQueueMilliseconds, queuedTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
-                try { videoEndPoint.GotVideoFrame(frame.Endpoint, frame.Timestamp, frame.Data, frame.Format); }
+                try { await DecodeFrameAsync(frame, videoEndPoint); }
                 catch (Exception error)
                 {
                     lock (_decodeGate)
@@ -298,12 +309,10 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         VideoPixelFormatsEnum pixelFormat)
     {
         if (pixelFormat != VideoPixelFormatsEnum.Bgr || width == 0 || height == 0) return;
-        Interlocked.Increment(ref _decodedFrames);
-        Interlocked.Exchange(ref _lastDecodedTick, System.Diagnostics.Stopwatch.GetTimestamp());
         // The decoder owns sample. Copy before returning, then let an independent
         // consumer publish/display only the latest decoded frame. Never queue
         // compressed VP8 frames this way: those have inter-frame dependencies.
-        Volatile.Read(ref _frames)?.Writer.TryWrite(new VideoFrame(
+        QueueDecodedFrame(new VideoFrame(
             sample.ToArray(),
             checked((int)width),
             checked((int)height),
@@ -311,8 +320,78 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             DateTimeOffset.UtcNow));
     }
 
+    private void QueueDecodedFrame(VideoFrame frame)
+    {
+        _firstFrame.TrySetResult();
+        Interlocked.Increment(ref _decodedFrames);
+        Interlocked.Exchange(ref _lastDecodedTick, System.Diagnostics.Stopwatch.GetTimestamp());
+        Volatile.Read(ref _frames)?.Writer.TryWrite(frame);
+    }
+
+    private async Task DecodeFrameAsync(EncodedFrame frame, Vp8NetVideoEncoderEndPoint cpu)
+    {
+        if (PreferGpuDecoding && !_gpuUnavailable)
+        {
+            var keyframe = GpuVp8Decoder.GetKeyframeSize(frame.Data, out var width, out var height);
+            try
+            {
+                if (_gpuDecoder is not null && keyframe && (_gpuDecoder.Width != width || _gpuDecoder.Height != height))
+                {
+                    var old = _gpuDecoder; _gpuDecoder = null;
+                    await old.DisposeAsync();
+                }
+                if (_gpuDecoder is null)
+                {
+                    if (!keyframe) { lock (_decodeGate) _waitingForKeyframe = true; return; }
+                    var executable = GpuVp8Decoder.FindExecutable();
+                    if (executable is null)
+                    {
+                        _gpuUnavailable = true;
+                        Volatile.Write(ref _decoderStatus, "CPU VP8 · 未找到 FFmpeg，GPU 未启用");
+                        _sessionLog?.Write("gpu-unavailable", new { reason = "ffmpeg.exe not found" });
+                    }
+                    else
+                    {
+                        GpuVp8Decoder? gpu = null;
+                        gpu = new GpuVp8Decoder(executable, width, height, (pixels, w, h) =>
+                        {
+                            if (!ReferenceEquals(_gpuDecoder, gpu)) return;
+                            Volatile.Write(ref _decoderStatus, "GPU NVDEC · VP8（BGR 回读）");
+                            QueueDecodedFrame(new VideoFrame(pixels, w, h, w * 3, DateTimeOffset.UtcNow));
+                        });
+                        _gpuDecoder = gpu;
+                        Volatile.Write(ref _decoderStatus, "GPU NVDEC 初始化中");
+                        _sessionLog?.Write("gpu-start", new { executable, width, height, codec = "vp8_cuvid" });
+                    }
+                }
+                if (_gpuDecoder is not null)
+                {
+                    await _gpuDecoder.SubmitAsync(frame.Data);
+                    return;
+                }
+            }
+            catch (Exception error)
+            {
+                _gpuUnavailable = true;
+                var failed = _gpuDecoder; _gpuDecoder = null;
+                if (failed is not null) await failed.DisposeAsync();
+                Volatile.Write(ref _decoderStatus, "CPU VP8 · GPU 失败已回退，详情见日志");
+                _sessionLog?.Write("gpu-fallback", new { error = error.ToString() });
+                // The CPU decoder has not seen preceding GPU reference frames.
+                lock (_decodeGate)
+                {
+                    _waitingForKeyframe = true;
+                    while (_decodeQueue?.Reader.TryRead(out _) == true) Interlocked.Increment(ref _decodeQueueDrops);
+                }
+                return;
+            }
+        }
+        cpu.GotVideoFrame(frame.Endpoint, frame.Timestamp, frame.Data, frame.Format);
+    }
+
     public async Task StopAsync()
     {
+        _firstFrame.TrySetCanceled();
         var statisticsTimer = Interlocked.Exchange(ref _statisticsTimer, null);
         if (statisticsTimer is not null) await statisticsTimer.DisposeAsync();
         var feedbackTimer = Interlocked.Exchange(ref _feedbackTimer, null);
@@ -335,6 +414,8 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         }
         var decoder = Interlocked.Exchange(ref _decoderTask, null);
         if (decoder is not null) await decoder;
+        var gpu = _gpuDecoder; _gpuDecoder = null;
+        if (gpu is not null) await gpu.DisposeAsync();
         var video = Interlocked.Exchange(ref _videoEndPoint, null);
         if (video is not null)
         {
@@ -389,6 +470,8 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
                 completeFramesPerSecond = (encoded - _previousStatsEncoded) / seconds,
                 decodedFramesPerSecond = (decoded - _previousStatsDecoded) / seconds,
                 decodeAverageMs = decodeCount == 0 ? 0 : decodeTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / decodeCount,
+                decoder = DecoderStatus,
+                timingKind = DecodeTimingLabel,
                 decodeMaxMs = decodeMax * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
                 queueMaxMs = queueMax * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
                 queueDepth = _decodeQueue?.Reader.Count ?? 0,

@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private bool _exitRequested;
     private bool _cleanupComplete;
     private bool _isExiting;
+    private bool _cameraChangeInProgress;
     private volatile bool _previewVisible = true;
     private readonly DispatcherTimer _diagnosticsTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private long _renderedFrames;
@@ -318,7 +319,7 @@ public partial class MainWindow : Window
     private async void ResolutionButton_Click(object sender, RoutedEventArgs e)
     {
         var preset = (sender as Button)?.Tag as string ?? "1080p";
-        await RunOperationAsync(async () =>
+        await RunCameraChangeAsync(async () =>
         {
             OperationStatus.Text = "正在切换分辨率…";
             var response = await _control.SendAsync(CommandTypes.SetResolution, new { preset });
@@ -426,7 +427,7 @@ public partial class MainWindow : Window
     private async void OrientationButton_Click(object sender, RoutedEventArgs e)
     {
         var orientation = (sender as Button)?.Tag as string ?? "portrait";
-        await RunOperationAsync(async () =>
+        await RunCameraChangeAsync(async () =>
         {
             OperationStatus.Text = "正在切换画面方向…";
             var response = await _control.SendAsync(CommandTypes.SetOrientation, new { orientation });
@@ -539,7 +540,7 @@ public partial class MainWindow : Window
     private async void ToggleOrientationAsync()
     {
         var next = _orientation == "portrait" ? "landscape" : "portrait";
-        await RunOperationAsync(async () =>
+        await RunCameraChangeAsync(async () =>
         {
             var response = await _control.SendAsync(CommandTypes.SetOrientation, new { orientation = next });
             EnsureSuccess(response);
@@ -635,6 +636,7 @@ public partial class MainWindow : Window
 
     private async Task StartVideoAsync()
     {
+        _receiver.PreferGpuDecoding = PreferGpuDecodingCheckBox.IsChecked == true;
         var offer = await _receiver.CreateOfferAsync();
         var response = await _control.SendAsync(
             CommandTypes.StartStream,
@@ -644,6 +646,24 @@ public partial class MainWindow : Window
                      ?? throw new InvalidDataException("手机未返回 WebRTC answer。 ");
         await _receiver.ApplyAnswerAsync(answer);
         OperationStatus.Text = "视频连接已建立，等待首帧。";
+        await _receiver.WaitForFirstFrameAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private async Task RunCameraChangeAsync(Func<Task> operation)
+    {
+        if (_cameraChangeInProgress) return;
+        _cameraChangeInProgress = true;
+        ResolutionPanel.IsEnabled = false;
+        PortraitOrientationButton.IsEnabled = false;
+        LandscapeOrientationButton.IsEnabled = false;
+        try { await RunOperationAsync(operation); }
+        finally
+        {
+            ResolutionPanel.IsEnabled = true;
+            PortraitOrientationButton.IsEnabled = true;
+            LandscapeOrientationButton.IsEnabled = true;
+            _cameraChangeInProgress = false;
+        }
     }
 
     private void Receiver_FrameReady(object? sender, VideoFrame frame)
@@ -776,7 +796,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            var text = $"Ant Camera {DateTimeOffset.Now:O}\n程序：{AppContext.BaseDirectory}\n{DiagnosticsStatus.Text}\n解码：CPU VP8；预览：WPF；发布：BGR24\n";
+            var text = $"Ant Camera {DateTimeOffset.Now:O}\n程序：{AppContext.BaseDirectory}\n{DiagnosticsStatus.Text}\n解码：{_receiver.DecoderStatus}；预览：WPF；发布：BGR24\n";
             using var registration = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
                 @"SOFTWARE\Classes\CLSID\{570b1532-4fcb-472f-ae37-b5daf86abfd4}\InprocServer32");
             text += $"虚拟相机：{registration?.GetValue(null)}\n本次 APP 启动：{_diagnosticSessionStarted:O}\n手机统计：{_phoneStatsJson}\n";
@@ -835,7 +855,8 @@ public partial class MainWindow : Window
         var previewFps = (rendered - _previousRendered) / Math.Max(seconds, 0.001);
         UpdatePrimaryMetrics(receiveFps, decodeFps, previewFps, frame);
         var preview = _previewVisible ? $"预览 {(rendered - _previousRendered) / Math.Max(seconds, 0.001):F1} fps" : "预览已暂停（后台）";
-        DiagnosticsStatus.Text = $"收流 {(encoded - _previousEncoded) / Math.Max(seconds, 0.001):F1} fps · 解码 {(decoded - _previousDecoded) / Math.Max(seconds, 0.001):F1} fps ({_receiver.DecodeMilliseconds:F1}ms) · {preview} · {age} · 发布 {Volatile.Read(ref _publishMilliseconds):F1}ms";
+        DecoderStatusText.Text = $"解码器：{_receiver.DecoderStatus} · 预览：WPF · 共享帧：BGR24";
+        DiagnosticsStatus.Text = $"收流 {(encoded - _previousEncoded) / Math.Max(seconds, 0.001):F1} fps · 解码 {(decoded - _previousDecoded) / Math.Max(seconds, 0.001):F1} fps ({_receiver.DecodeTimingLabel} {_receiver.DecodeMilliseconds:F1}ms) · {preview} · {age} · 发布 {Volatile.Read(ref _publishMilliseconds):F1}ms";
         DiagnosticsStatus.Text += $"\n{_receiver.FeedbackStatus} · 反馈报告 {_receiver.FeedbackReports}";
         DiagnosticsStatus.Text += $" · 解码排队 {_receiver.DecodeQueueMilliseconds:F1}ms · 溢出/恢复丢帧 {_receiver.DecodeQueueDrops}";
         var error = Volatile.Read(ref _frameProcessingError);

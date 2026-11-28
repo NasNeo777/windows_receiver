@@ -76,7 +76,8 @@ public sealed class SharedFrameWriter : IDisposable
     {
         ArgumentNullException.ThrowIfNull(frame);
         var dataLength = checked(frame.Stride * frame.Height);
-        if (frame.Width > MaxWidth || frame.Height > MaxHeight || dataLength > Capacity - HeaderSize)
+        if (frame.Width <= 0 || frame.Height <= 0 || frame.Width > MaxWidth || frame.Height > MaxWidth ||
+            (long)frame.Width * frame.Height > (long)MaxWidth * MaxHeight || dataLength > Capacity - HeaderSize)
             throw new InvalidOperationException($"共享帧超出上限：{frame.Width}×{frame.Height}。");
 
         lock (_gate)
