@@ -163,20 +163,61 @@ public class FrameGenerator : IDisposable
             ArgumentNullException.ThrowIfNull(sample);
             IComObject<IMFSample> outSample;
 
-            var hasSharedFrame = _sharedFrames.TryReadBgra((int)_width, (int)_height, out var sharedPixels);
+            var hasSharedFrame = _sharedFrames.TryReadSource(
+                out var sourcePixels, out var sourceWidth, out var sourceHeight, out var sourceStride);
             // The D2D render target owns the WIC bitmap, so a shared frame is copied
             // straight into the CPU sample. Locking that bitmap fails while the
             // placeholder render target exists.
-            if (hasSharedFrame && !HasD3DManager && format != Constants.MFVideoFormat_NV12)
+            //
+            // The shared frame path has to handle both formats the consumer may
+            // pick. The NV12 case used to fall through to the WIC bitmap, which
+            // was never drawn into, so the consumer received uninitialized memory
+            // and the picture broke up.
+            if (hasSharedFrame && !HasD3DManager)
             {
-                using var sharedBuffer = sample.GetBufferByIndex(0);
-                sharedBuffer.WithLock((scanline, length, _) =>
+                if (format == Constants.MFVideoFormat_NV12)
                 {
-                    var count = Math.Min(sharedPixels.Length, (int)length);
-                    if (count > 0)
-                        Marshal.Copy(sharedPixels, 0, scanline, count);
-                });
-                sharedBuffer.SetCurrentLength((uint)sharedPixels.Length);
+                    // Feed the shared frame through the same RGB32 to NV12
+                    // converter the placeholder path uses.
+                    var rgbLength = checked(_width * _height * 4);
+                    Functions.MFCreateSample(out var obj).ThrowOnError();
+                    using var rgbSample = new ComObject<IMFSample>(obj);
+                    Functions.MFCreateMemoryBuffer((uint)rgbLength, out var bufferObj).ThrowOnError();
+                    using var rgbBuffer = new ComObject<IMFMediaBuffer>(bufferObj);
+                    rgbSample.AddBuffer(rgbBuffer);
+                    rgbBuffer.WithLock((scanline, length, _) =>
+                    {
+                        // The conversion writes straight into the sample
+                        // buffer, so the picture is not copied through an
+                        // intermediate array on every frame.
+                        var capacity = (int)length;
+                        if (capacity < rgbLength) return;
+                        WriteBgra(scanline, capacity, sourcePixels, sourceWidth, sourceHeight, sourceStride);
+                    });
+                    rgbBuffer.SetCurrentLength((uint)rgbLength);
+
+                    _converter!.Object.ProcessInput(0, rgbSample.Object, 0).ThrowOnError();
+
+                    DirectN.Extensions.Com.ComObject.WithComInstance(sample, outSamplePtr =>
+                    {
+                        var buffers = new MFT_OUTPUT_DATA_BUFFER[1];
+                        buffers[0].pSample = outSamplePtr;
+                        _converter.Object.ProcessOutput(0, 1, buffers, out var status).ThrowOnError();
+                    });
+                }
+                else
+                {
+                    using var sharedBuffer = sample.GetBufferByIndex(0);
+                    sharedBuffer.WithLock((scanline, length, _) =>
+                    {
+                        var capacity = (int)length;
+                        var needed = checked(_width * _height * 4);
+                        if (capacity < needed) return;
+                        WriteBgra(scanline, capacity, sourcePixels, sourceWidth, sourceHeight, sourceStride);
+                    });
+                    sharedBuffer.SetCurrentLength(checked((uint)(_width * _height * 4)));
+                }
+
                 _frameCount++;
                 return sample;
             }
@@ -327,6 +368,57 @@ public class FrameGenerator : IDisposable
         {
             ComHosting.Trace(e.ToString());
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Writes the BGR frame into the target buffer as BGRA. When the frame and
+    /// the output have the same size this is a straight vectorized conversion,
+    /// otherwise the frame is scaled to fill the output and the overflow is
+    /// cropped, so the picture never gets black borders.
+    /// </summary>
+    private unsafe void WriteBgra(
+        byte* target,
+        int targetCapacity,
+        byte[] source,
+        int sourceWidth,
+        int sourceHeight,
+        int sourceStride)
+    {
+        var targetWidth = (int)_width;
+        var targetHeight = (int)_height;
+        if (targetWidth <= 0 || targetHeight <= 0) return;
+
+        if (sourceWidth == targetWidth && sourceHeight == targetHeight)
+        {
+            BgrToBgra.ConvertToPointer(source, sourceStride, target, targetWidth * 4, sourceWidth, sourceHeight);
+            return;
+        }
+
+        fixed (byte* sourcePtr = source)
+        {
+            var scale = Math.Max((double)targetWidth / sourceWidth, (double)targetHeight / sourceHeight);
+            var drawWidth = Math.Max(1, (int)Math.Ceiling(sourceWidth * scale));
+            var drawHeight = Math.Max(1, (int)Math.Ceiling(sourceHeight * scale));
+            var offsetX = (targetWidth - drawWidth) / 2;
+            var offsetY = (targetHeight - drawHeight) / 2;
+
+            for (var y = 0; y < targetHeight; y++)
+            {
+                var sourceY = Math.Clamp((int)((y - offsetY) * sourceHeight / (double)drawHeight), 0, sourceHeight - 1);
+                var sourceRow = sourcePtr + (long)sourceY * sourceStride;
+                var targetRow = target + (long)y * targetWidth * 4;
+                for (var x = 0; x < targetWidth; x++)
+                {
+                    var sourceX = Math.Clamp((int)((x - offsetX) * sourceWidth / (double)drawWidth), 0, sourceWidth - 1);
+                    var sourceIndex = sourceRow + sourceX * 3;
+                    var targetIndex = targetRow + x * 4;
+                    targetIndex[0] = sourceIndex[0];
+                    targetIndex[1] = sourceIndex[1];
+                    targetIndex[2] = sourceIndex[2];
+                    targetIndex[3] = 255;
+                }
+            }
         }
     }
 

@@ -128,28 +128,30 @@ internal sealed class SharedFrameReader : IDisposable
             return;
         }
 
-        Array.Clear(_bgra);
-        for (var i = 3; i < _bgra.Length; i += 4) _bgra[i] = 255;
-
-        var scale = Math.Min((double)targetWidth / sourceWidth, (double)targetHeight / sourceHeight);
-        var drawWidth = Math.Max(1, (int)Math.Round(sourceWidth * scale));
-        var drawHeight = Math.Max(1, (int)Math.Round(sourceHeight * scale));
+        // The negotiated size and the real frame can still differ, because the
+        // consumer negotiated the resolution before the phone changed it. The
+        // frame is scaled to fill the whole output and the overflow is
+        // cropped, so no black borders ever show up.
+        var scale = Math.Max((double)targetWidth / sourceWidth, (double)targetHeight / sourceHeight);
+        var drawWidth = Math.Max(1, (int)Math.Ceiling(sourceWidth * scale));
+        var drawHeight = Math.Max(1, (int)Math.Ceiling(sourceHeight * scale));
         var offsetX = (targetWidth - drawWidth) / 2;
         var offsetY = (targetHeight - drawHeight) / 2;
 
-        for (var y = 0; y < drawHeight; y++)
+        for (var y = 0; y < targetHeight; y++)
         {
-            var sourceY = Math.Min(sourceHeight - 1, y * sourceHeight / drawHeight);
+            var sourceY = Math.Clamp((int)((y - offsetY) * sourceHeight / (double)drawHeight), 0, sourceHeight - 1);
             var sourceRow = sourceY * sourceStride;
-            var targetRow = ((offsetY + y) * targetWidth + offsetX) * 4;
-            for (var x = 0; x < drawWidth; x++)
+            var targetRow = y * targetWidth * 4;
+            for (var x = 0; x < targetWidth; x++)
             {
-                var sourceX = Math.Min(sourceWidth - 1, x * sourceWidth / drawWidth);
+                var sourceX = Math.Clamp((int)((x - offsetX) * sourceWidth / (double)drawWidth), 0, sourceWidth - 1);
                 var sourceIndex = sourceRow + sourceX * 3;
                 var targetIndex = targetRow + x * 4;
                 _bgra[targetIndex] = _source[sourceIndex];
                 _bgra[targetIndex + 1] = _source[sourceIndex + 1];
                 _bgra[targetIndex + 2] = _source[sourceIndex + 2];
+                _bgra[targetIndex + 3] = 255;
             }
         }
     }
@@ -162,6 +164,54 @@ internal sealed class SharedFrameReader : IDisposable
     private void CopyBgrToBgra(int sourceWidth, int sourceHeight, int sourceStride, int targetWidth)
     {
         BgrToBgra.Convert(_source, sourceStride, _bgra, targetWidth * 4, sourceWidth, sourceHeight);
+    }
+
+    /// <summary>
+    /// Reads the frame the receiver publishes without converting it. The
+    /// caller converts straight into the sample buffer, which avoids an
+    /// intermediate copy of the whole picture on every frame.
+    /// </summary>
+    public bool TryReadSource(
+        out byte[] source,
+        out int width,
+        out int height,
+        out int stride)
+    {
+        source = [];
+        width = 0;
+        height = 0;
+        stride = 0;
+        if (!EnsureOpen()) return false;
+
+        try
+        {
+            var sequenceBefore = _view!.ReadUInt32(8);
+            if ((sequenceBefore & 1) != 0) return false;
+            if (_view.ReadUInt32(0) != Magic || _view.ReadUInt16(4) != Version || _view.ReadUInt32(44) != 0)
+                return false;
+
+            width = checked((int)_view.ReadUInt32(12));
+            height = checked((int)_view.ReadUInt32(16));
+            stride = checked((int)_view.ReadUInt32(20));
+            var pixelFormat = _view.ReadUInt32(24);
+            var dataLength = checked((int)_view.ReadUInt32(40));
+            if (width is <= 0 or > 3840 || height is <= 0 or > 2160 ||
+                stride < width * 3 || dataLength != stride * height || pixelFormat != 1)
+                return false;
+
+            if (_source.Length != dataLength) _source = new byte[dataLength];
+            _view.ReadArray(HeaderSize, _source, 0, dataLength);
+            var sequenceAfter = _view.ReadUInt32(8);
+            if (sequenceBefore != sequenceAfter || (sequenceAfter & 1) != 0) return false;
+
+            source = _source;
+            return true;
+        }
+        catch
+        {
+            Close();
+            return false;
+        }
     }
 
     private bool ReturnCached(int targetWidth, int targetHeight, out byte[] pixels)
