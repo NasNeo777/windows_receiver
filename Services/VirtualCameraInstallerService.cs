@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
 using Microsoft.Win32;
 
 namespace Ant.MobileCamera.Receiver.Services;
@@ -20,20 +22,33 @@ public sealed class VirtualCameraInstallerService
         }
     }
 
-    public Task InstallAsync() => RunElevatedScriptAsync(
-        "Install-VirtualCamera.ps1",
-        "-SourceDirectory",
-        GetPayloadDirectory());
+    public async Task InstallAsync()
+    {
+        var temporaryPayload = PreparePayloadDirectory();
+        try
+        {
+            await RunElevatedScriptAsync(
+                "Install-VirtualCamera.ps1",
+                "-SourceDirectory",
+                temporaryPayload);
+        }
+        finally
+        {
+            if (Directory.Exists(temporaryPayload)) Directory.Delete(temporaryPayload, recursive: true);
+        }
+    }
 
     public Task UninstallAsync() => RunElevatedScriptAsync("Uninstall-VirtualCamera.ps1");
 
-    private static string GetPayloadDirectory()
+    private static string PreparePayloadDirectory()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "VirtualCameraPayload");
-        var dll = Path.Combine(path, "VCamNetSampleSourceAOT.dll");
-        if (!File.Exists(dll))
-            throw new FileNotFoundException("安装包中缺少虚拟相机组件。请重新构建 Release 版本。", dll);
-        return path;
+        var archive = Path.Combine(AppContext.BaseDirectory, "VirtualCameraPayload.zip");
+        if (!File.Exists(archive))
+            throw new FileNotFoundException("安装包中缺少虚拟相机组件。请重新构建 Release 版本。", archive);
+        var destination = Path.Combine(Path.GetTempPath(), "AntMobileCamera", $"payload-{Environment.ProcessId}");
+        if (Directory.Exists(destination)) Directory.Delete(destination, recursive: true);
+        ZipFile.ExtractToDirectory(archive, destination);
+        return destination;
     }
 
     private static async Task RunElevatedScriptAsync(string scriptName, params string[] arguments)

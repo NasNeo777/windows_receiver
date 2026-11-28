@@ -16,6 +16,16 @@ if (Test-Path -LiteralPath $installRoot) {
     $resolved = (Resolve-Path -LiteralPath $installRoot).Path
     $expected = [IO.Path]::GetFullPath((Join-Path $env:ProgramFiles 'Ant Mobile Camera\Virtual Camera'))
     if ($resolved -ne $expected) { throw "Refusing unexpected uninstall path: $resolved" }
-    Remove-Item -LiteralPath $resolved -Recurse -Force
+    $removed = $false
+    for ($attempt = 1; $attempt -le 5 -and -not $removed; $attempt++) {
+        try {
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+            $removed = $true
+        }
+        catch {
+            if ($attempt -eq 5) { throw }
+            Start-Sleep -Milliseconds 500
+        }
+    }
 }
 Write-Host 'Ant Mobile Camera virtual source uninstalled.' -ForegroundColor Green

@@ -161,7 +161,7 @@
 
     <Grid Grid.Column="1" Margin="22,18,22,20">
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-      <DockPanel Margin="2,0,2,14">
+      <DockPanel Margin="2,0,2,14" LastChildFill="False">
         <StackPanel>
           <TextBlock Text="实时画面" FontSize="20" FontWeight="SemiBold" />
           <TextBlock Text="光学倍率锁定 1.0× · Windows 仅调整预览" Foreground="{StaticResource Muted}" Margin="0,3,0,0" FontSize="12" />

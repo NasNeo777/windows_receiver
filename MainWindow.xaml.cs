@@ -267,7 +267,7 @@ public partial class MainWindow : Window
                 : response.Payload.TryGetProperty("jpegBase64", out var legacyValue)
                     ? legacyValue.GetString()
                     : null;
-            base64 ??= throw new InvalidDataException("手机未返回照片内容。 ");
+            if (base64 is null) throw new InvalidDataException("手机未返回照片内容。 ");
             var directory = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
                 "Ant Mobile Camera");

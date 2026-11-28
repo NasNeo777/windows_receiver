@@ -11,6 +11,7 @@ C# WPF Windows 拉流和控制端，以及供 HALCON 使用的 Windows 11 Media 
 - 把手机返回的 PNG 原图保存到用户图片目录。
 - Windows 预览支持 1×～4×数字缩放，不改变手机固定的 1.0× 光学倍率。
 - 把 BGR24 解码帧发布给自包含 x64 AOT 虚拟相机，供 HALCON 26.05 `MediaFoundation` 接口采集。
+- 主程序内置虚拟相机“一键安装 / 卸载”，只需确认系统 UAC，无需手动执行注册命令。
 
 ## 构建
 

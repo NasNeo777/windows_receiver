@@ -4,7 +4,7 @@ Windows 端使用 Windows 11 Media Foundation 虚拟相机，而不是旧 Direct
 
 ## 构建与安装
 
-在 `windows_receiver` 目录运行：
+正常使用时直接在 Windows 主程序左下角点击“一键安装”，确认一次 UAC 即可；同一位置也可以卸载。以下命令仅用于开发和故障排查：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\virtual_camera\scripts\Build-VirtualCamera.ps1
