@@ -141,6 +141,11 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             descriptor.Object.GetMediaTypeHandler(out var obj).ThrowOnError();
             using var handler = new ComObject<IMFMediaTypeHandler>(obj);
             handler.Object.SetCurrentMediaType(rgbType.Object).ThrowOnError();
+
+            // The size the frames are written in stays the size the consumer
+            // negotiated. It only changes when the consumer renegotiates and
+            // the stream is started again, so the render target and the
+            // frames always match the sample buffers.
         }
         catch (Exception error)
         {
