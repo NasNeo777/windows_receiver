@@ -288,6 +288,10 @@ public partial class MainWindow : Window
     /// <summary>
     /// Builds the resolution buttons from the presets the phone reports, so a
     /// new preset on the phone shows up here without touching this program.
+    ///
+    /// Every button shows the level and the exact pixel size the phone will
+    /// really capture, because the level alone does not tell how big the
+    /// picture is. The buttons wrap when there are more of them than fit.
     /// </summary>
     private void ApplyResolutionButtons(JsonElement payload)
     {
@@ -306,18 +310,58 @@ public partial class MainWindow : Window
             ? activeElement.GetString()
             : null;
 
+        // The exact sizes let a button show what the phone really captures.
+        var sizes = new Dictionary<string, (int Width, int Height)>();
+        if (payload.TryGetProperty("resolutionSizes", out var sizesElement) &&
+            sizesElement.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var item in sizesElement.EnumerateObject())
+            {
+                if (item.Value.ValueKind != JsonValueKind.Object) continue;
+                var width = item.Value.TryGetProperty("width", out var widthElement)
+                    ? widthElement.GetInt32()
+                    : 0;
+                var height = item.Value.TryGetProperty("height", out var heightElement)
+                    ? heightElement.GetInt32()
+                    : 0;
+                if (width > 0 && height > 0) sizes[item.Name] = (width, height);
+            }
+        }
+
         ResolutionPanel.Children.Clear();
         for (var i = 0; i < presets.Count; i++)
         {
             var preset = presets[i];
             var button = new Button
             {
-                Content = preset,
                 Tag = preset,
-                MinWidth = 58,
+                MinWidth = 76,
+                Padding = new Thickness(11, 6, 11, 6),
             };
+
+            // The level is the strong line, the exact size the quiet one.
+            var content = new StackPanel();
+            content.Children.Add(new TextBlock
+            {
+                Text = preset,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            });
+            if (sizes.TryGetValue(preset, out var size))
+            {
+                content.Children.Add(new TextBlock
+                {
+                    Text = $"{size.Width}×{size.Height}",
+                    FontSize = 10,
+                    Opacity = 0.72,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                });
+            }
+            button.Content = content;
+
             button.Click += ResolutionButton_Click;
-            if (i > 0) button.Margin = new Thickness(6, 0, 0, 0);
+            if (i > 0) button.Margin = new Thickness(6, 4, 0, 4);
             button.Style = (Style)FindResource(preset == active ? "AccentButton" : "QuietButton");
             ResolutionPanel.Children.Add(button);
         }
