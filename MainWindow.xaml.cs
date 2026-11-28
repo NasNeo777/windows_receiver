@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using System.Windows.Documents;
 using Ant.MobileCamera.Receiver.Models;
 using Ant.MobileCamera.Receiver.Protocol;
 using Ant.MobileCamera.Receiver.Services;
@@ -245,6 +246,7 @@ public partial class MainWindow : Window
         _phoneStatsSupported = false;
         _phoneStatsJson = "未连接手机";
         PhoneDiagnosticsStatus.Text = "手机统计：未连接";
+        PhoneSummaryText.Text = "手机统计：未连接";
         // Ask the phone to stop streaming first so it releases the camera.
         if (_control.IsConnected)
         {
@@ -339,7 +341,11 @@ public partial class MainWindow : Window
     {
         if (payload.ValueKind != JsonValueKind.Object) return;
         _phoneStatsSupported = payload.TryGetProperty("supportsStreamStats", out var statsSupport) && statsSupport.ValueKind == JsonValueKind.True;
-        if (!_phoneStatsSupported) PhoneDiagnosticsStatus.Text = "手机统计：手机端版本不支持，请更新手机端";
+        if (!_phoneStatsSupported)
+        {
+            PhoneDiagnosticsStatus.Text = "手机统计：手机端版本不支持，请更新手机端";
+            PhoneSummaryText.Text = "手机端暂不支持统计";
+        }
         if (!payload.TryGetProperty("resolutionPresets", out var presetsElement) ||
             presetsElement.ValueKind != JsonValueKind.Array) return;
 
@@ -824,6 +830,10 @@ public partial class MainWindow : Window
         var rendered = Interlocked.Read(ref _renderedFrames);
         var frame = Volatile.Read(ref _lastFrame);
         var age = frame is null ? "无帧" : $"距最近发布帧 {(DateTimeOffset.UtcNow - frame.ReceivedAt).TotalSeconds:F1}s";
+        var receiveFps = (encoded - _previousEncoded) / Math.Max(seconds, 0.001);
+        var decodeFps = (decoded - _previousDecoded) / Math.Max(seconds, 0.001);
+        var previewFps = (rendered - _previousRendered) / Math.Max(seconds, 0.001);
+        UpdatePrimaryMetrics(receiveFps, decodeFps, previewFps, frame);
         var preview = _previewVisible ? $"预览 {(rendered - _previousRendered) / Math.Max(seconds, 0.001):F1} fps" : "预览已暂停（后台）";
         DiagnosticsStatus.Text = $"收流 {(encoded - _previousEncoded) / Math.Max(seconds, 0.001):F1} fps · 解码 {(decoded - _previousDecoded) / Math.Max(seconds, 0.001):F1} fps ({_receiver.DecodeMilliseconds:F1}ms) · {preview} · {age} · 发布 {Volatile.Read(ref _publishMilliseconds):F1}ms";
         DiagnosticsStatus.Text += $"\n{_receiver.FeedbackStatus} · 反馈报告 {_receiver.FeedbackReports}";
@@ -836,6 +846,65 @@ public partial class MainWindow : Window
         _previousEncoded = encoded;
         _previousRendered = rendered;
         _previousSampleTime = now;
+    }
+
+    private Brush Signal(string role) => (Brush)FindResource(role);
+
+    private string FpsSignal(double fps) => fps >= 24 ? "SignalGood" : fps >= 15 ? "SignalWarning" : "SignalDanger";
+
+    private void UpdatePrimaryMetrics(double received, double decoded, double preview, VideoFrame? frame)
+    {
+        var connected = _control.IsConnected;
+        var hasFrame = connected && frame is not null;
+        void Rate(TextBlock element, string label, double fps, bool enabled)
+        {
+            element.Text = enabled ? fps.ToString("F1") : "—";
+            element.Foreground = Signal(enabled ? FpsSignal(fps) : "Muted");
+            var state = !enabled ? "暂无数据" : fps >= 24 ? "正常" : fps >= 15 ? "帧率偏低" : "帧率明显偏低";
+            System.Windows.Automation.AutomationProperties.SetName(element, $"{label}：{element.Text} 帧每秒，{state}");
+        }
+        Rate(ReceiveFpsValue, "收流", received, hasFrame);
+        Rate(DecodeFpsValue, "解码", decoded, hasFrame);
+        Rate(PreviewFpsValue, "预览", preview, hasFrame && _previewVisible);
+        PreviewFpsUnit.Text = _previewVisible ? "fps" : "已暂停";
+        var ageMs = hasFrame ? Math.Max(0, (DateTimeOffset.UtcNow - frame!.ReceivedAt).TotalMilliseconds) : 0;
+        FrameAgeValue.Text = !hasFrame ? "—" : ageMs >= 1000 ? (ageMs / 1000).ToString("F1") : ageMs.ToString("F0");
+        FrameAgeUnit.Text = ageMs >= 1000 ? "s" : "ms";
+        FrameAgeValue.Foreground = Signal(!hasFrame ? "Muted" : ageMs <= 250 ? "SignalGood" : ageMs <= 1000 ? "SignalWarning" : "SignalDanger");
+        System.Windows.Automation.AutomationProperties.SetName(FrameAgeValue, hasFrame ? $"距最近发布帧 {ageMs:F0} 毫秒" : "最近一帧：暂无数据");
+        var error = Volatile.Read(ref _frameProcessingError) ?? _receiver.DiagnosticLogError;
+        var stateText = !connected ? "未连接" : !hasFrame ? "等待首帧" : error is not null ? "检测到异常 · 展开诊断" :
+            ageMs > 1000 ? "画面已停更" : received < 15 ? "收流帧率偏低" :
+            decoded < received * 0.8 ? "解码帧率偏低" : received < 24 ? "帧率未达目标" : "视频流畅";
+        StreamHealthText.Text = stateText;
+        StreamHealthText.Foreground = Signal(!hasFrame ? "Muted" : error is not null || ageMs > 1000 ? "SignalDanger" : received < 24 || decoded < received * 0.8 ? "SignalWarning" : "SignalGood");
+        StreamHealthText.ToolTip = error ?? "当前目标 30 fps；颜色配合文字状态表示链路情况。";
+    }
+
+    private void UpdatePhoneSummary(JsonElement reports)
+    {
+        double? capture = null, sent = null, bandwidth = null;
+        foreach (var report in reports.EnumerateArray())
+        {
+            if (!report.TryGetProperty("values", out var values)) continue;
+            var type = report.GetProperty("type").GetString();
+            if (type == "media-source" && values.TryGetProperty("framesPerSecond", out var captureValue) && captureValue.TryGetDouble(out var captureNumber)) capture = captureNumber;
+            if (type == "outbound-rtp" && values.TryGetProperty("framesPerSecond", out var sentValue) && sentValue.TryGetDouble(out var sentNumber)) sent = sentNumber;
+            if (type == "candidate-pair" && values.TryGetProperty("nominated", out var nominated) && nominated.ValueKind == JsonValueKind.True &&
+                values.TryGetProperty("availableOutgoingBitrate", out var bandwidthValue) && bandwidthValue.TryGetDouble(out var bandwidthNumber)) bandwidth = bandwidthNumber;
+        }
+        PhoneSummaryText.Inlines.Clear();
+        void Add(string label, double number, string unit, string signal)
+        {
+            if (PhoneSummaryText.Inlines.Count > 0) PhoneSummaryText.Inlines.Add(new Run("   ·   "));
+            PhoneSummaryText.Inlines.Add(new Run(label + " "));
+            PhoneSummaryText.Inlines.Add(new Run(number.ToString("F1")) { Foreground = Signal(signal), FontWeight = FontWeights.SemiBold });
+            PhoneSummaryText.Inlines.Add(new Run(" " + unit));
+        }
+        if (capture is double captureFps) Add("手机采集", captureFps, "fps", FpsSignal(captureFps));
+        if (sent is double sentFps) Add("发送", sentFps, "fps", FpsSignal(sentFps));
+        if (bandwidth is double bps) Add("估算带宽", bps / 1000000, "Mbps", "SignalInfo");
+        if (PhoneSummaryText.Inlines.Count == 0) PhoneSummaryText.Text = "手机统计已读取 · 展开查看详情";
     }
 
     private async Task RefreshPhoneDiagnosticsAsync()
@@ -852,6 +921,8 @@ public partial class MainWindow : Window
             _receiver.LogPhoneStats(response.Payload);
             var descriptions = new List<string>();
             if (response.Payload.TryGetProperty("reports", out var reports))
+            {
+            UpdatePhoneSummary(reports);
             foreach (var report in reports.EnumerateArray())
             {
                 if (!report.TryGetProperty("values", out var values)) continue;
@@ -868,6 +939,7 @@ public partial class MainWindow : Window
                     values.TryGetProperty("availableOutgoingBitrate", out var available) && available.TryGetDouble(out var availableBps))
                     descriptions.Add($"带宽估计 {availableBps / 1000:F0} kbps");
             }
+            }
             PhoneDiagnosticsStatus.Text = descriptions.Count > 0 ? "手机：" + string.Join(" · ", descriptions) : "手机统计已读取，详细计数见复制诊断信息";
         }
         catch (Exception error)
@@ -876,6 +948,7 @@ public partial class MainWindow : Window
             {
                 _phoneStatsJson = $"手机统计失败：{error.Message}";
                 PhoneDiagnosticsStatus.Text = _phoneStatsJson;
+                PhoneSummaryText.Text = "手机统计暂不可用 · 展开查看详情";
             }
         }
         finally { _phoneStatsBusy = false; }

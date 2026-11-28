@@ -4,11 +4,31 @@
         Title="Ant Camera" Icon="Assets/Brand/app-icon-sidebar.png"
         Height="780" Width="1240" MinHeight="680" MinWidth="1040"
         Background="#111418" Foreground="#F4F5F3"
-        FontFamily="Segoe UI Variable Text, Segoe UI" WindowStartupLocation="CenterScreen">
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True"
+        SnapsToDevicePixels="True" WindowStartupLocation="CenterScreen">
   <Window.Resources>
     <SolidColorBrush x:Key="Surface" Color="#191D22" />
     <SolidColorBrush x:Key="Hairline" Color="#30363D" />
-    <SolidColorBrush x:Key="Muted" Color="#9DA6AE" />
+    <SolidColorBrush x:Key="Muted" Color="#ADB7C3" />
+    <SolidColorBrush x:Key="SignalGood" Color="#75D9B7" />
+    <SolidColorBrush x:Key="SignalWarning" Color="#F2C572" />
+    <SolidColorBrush x:Key="SignalDanger" Color="#FF9099" />
+    <SolidColorBrush x:Key="SignalInfo" Color="#8AB9F0" />
+    <Style x:Key="MetricLabel" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+    </Style>
+    <Style x:Key="MetricValue" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="25" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="FontFamily" Value="Cascadia Mono, Consolas" />
+      <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+    </Style>
+    <Style x:Key="MetricUnit" TargetType="TextBlock" BasedOn="{StaticResource MetricLabel}">
+      <Setter Property="Margin" Value="6,0,0,4" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+    </Style>
     <SolidColorBrush x:Key="Accent" Color="#2AAE9B" />
     <Style x:Key="QuietButton" TargetType="Button">
       <Setter Property="Foreground" Value="#E8EBE8" />
@@ -16,7 +36,7 @@
       <Setter Property="BorderBrush" Value="#343B43" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="Padding" Value="14,9" />
-      <Setter Property="MinHeight" Value="40" />
+      <Setter Property="MinHeight" Value="36" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="Template">
         <Setter.Value>
@@ -92,7 +112,7 @@
             <TextBlock Text="Windows 接收端" Foreground="{StaticResource Muted}" FontSize="12" />
           </StackPanel>
         </StackPanel>
-        <DockPanel Grid.Row="1" Margin="0,28,0,11">
+        <DockPanel Grid.Row="1" Margin="0,28,0,11" LastChildFill="False">
           <TextBlock Text="附近设备" FontSize="13" FontWeight="SemiBold" />
           <TextBlock x:Name="DiscoveryStatus" Text="正在搜索…" DockPanel.Dock="Right"
                      Foreground="{StaticResource Muted}" FontSize="12" />
@@ -147,7 +167,7 @@
           <TextBlock Text="手机与电脑需在同一局域网" Margin="0,10,0,0" HorizontalAlignment="Center"
                      Foreground="{StaticResource Muted}" FontSize="11" />
           <Border BorderBrush="{StaticResource Hairline}" BorderThickness="0,1,0,0" Margin="0,18,0,15" />
-          <DockPanel Margin="2,0,2,9">
+          <DockPanel Margin="2,0,2,9" LastChildFill="False">
             <TextBlock Text="HALCON 虚拟相机" FontSize="12" FontWeight="SemiBold" />
             <TextBlock x:Name="VirtualCameraStatus" Text="检查中…" DockPanel.Dock="Right"
                        Foreground="{StaticResource Muted}" FontSize="11" />
@@ -182,7 +202,7 @@
     </Border>
 
     <Grid Grid.Column="1" Margin="22,18,22,20">
-      <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" MinHeight="120" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
       <DockPanel Margin="2,0,2,14" LastChildFill="False">
         <StackPanel>
           <TextBlock Text="实时画面" FontSize="20" FontWeight="SemiBold" />
@@ -223,82 +243,87 @@
         </Grid>
       </Border>
 
-      <Border Grid.Row="2" Margin="0,14,0,0" Background="{StaticResource Surface}"
-              BorderBrush="{StaticResource Hairline}" BorderThickness="1" CornerRadius="10" Padding="14">
-        <Grid>
-          <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
-          </Grid.RowDefinitions>
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="18" /><ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
-          <StackPanel Grid.Row="0" Grid.Column="0">
-            <TextBlock Text="镜头" Foreground="{StaticResource Muted}" FontSize="11" Margin="2,0,0,6" />
-            <StackPanel Orientation="Horizontal">
-              <Button Content="后置" Tag="back" Click="SwitchCamera_Click" Style="{StaticResource QuietButton}" />
-              <Button Content="前置" Tag="front" Click="SwitchCamera_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" />
-            </StackPanel>
-          </StackPanel>
-          <StackPanel Grid.Row="0" Grid.Column="2">
-            <TextBlock Text="补光" Foreground="{StaticResource Muted}" FontSize="11" Margin="2,0,0,6" />
-            <StackPanel Orientation="Horizontal">
-              <Button Content="关闭" Tag="off" Click="FlashButton_Click" Style="{StaticResource QuietButton}" />
-              <Button Content="常亮" Tag="torch" Click="FlashButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" />
-            </StackPanel>
-          </StackPanel>
-          <StackPanel Grid.Row="0" Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Bottom">
-            <Button x:Name="PortraitOrientationButton" Content="竖屏" Tag="portrait"
-                    Click="OrientationButton_Click" Style="{StaticResource QuietButton}" ToolTip="切换为竖屏方向" />
-            <Button x:Name="LandscapeOrientationButton" Content="横屏" Tag="landscape"
-                    Click="OrientationButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0"
-                    ToolTip="切换为横屏方向" />
-            <Button Content="保存画面" Click="SaveFrameButton_Click" Style="{StaticResource QuietButton}"
-                    Margin="6,0,0,0" ToolTip="按真实采集尺寸保存当前画面" />
-            <Button Content="设置" Click="SettingsButton_Click" Style="{StaticResource QuietButton}"
-                    Margin="6,0,0,0" ToolTip="配置保存目录与快捷键" />
-            <Button Content="拍照" Tag="capture" Click="CommandButton_Click"
-                    Style="{StaticResource AccentButton}" MinWidth="92" Height="46" Margin="8,0,0,0"
-                    ToolTip="遥控手机拍摄并保存到图片目录" />
-          </StackPanel>
-
-          <!-- The resolution buttons get a row of their own, so the whole
-               width of the window is available for them. The presets come
-               from the phone, so the count is not known here, and a wrap
-               panel keeps every button reachable. -->
-          <StackPanel Grid.Row="1" Grid.ColumnSpan="5" Margin="2,13,2,0">
-            <TextBlock Text="分辨率" Foreground="{StaticResource Muted}" FontSize="11" Margin="2,0,0,7" />
+      <Border Grid.Row="2" Margin="0,12,0,0" Background="{StaticResource Surface}"
+              BorderBrush="{StaticResource Hairline}" BorderThickness="1" CornerRadius="10">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="390">
+          <StackPanel Margin="16,12,16,14">
+            <DockPanel LastChildFill="True" Margin="0,0,0,10">
+              <TextBlock Text="实时链路" FontWeight="SemiBold" DockPanel.Dock="Left" />
+              <TextBlock x:Name="StreamHealthText" Text="未连接" HorizontalAlignment="Right"
+                         Foreground="{StaticResource Muted}" FontSize="12" />
+            </DockPanel>
+            <Grid Margin="0,0,0,10">
+              <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" ToolTip="完整压缩帧接收速率；目标 30 fps。24 及以上正常，15–24 偏低，低于 15 明显偏低。">
+                <TextBlock Text="收流" Style="{StaticResource MetricLabel}" />
+                <StackPanel Orientation="Horizontal" Margin="0,3,0,0"><TextBlock x:Name="ReceiveFpsValue" Text="—" Style="{StaticResource MetricValue}" /><TextBlock Text="fps" Style="{StaticResource MetricUnit}" /></StackPanel>
+              </StackPanel>
+              <StackPanel Grid.Column="1" ToolTip="每秒成功解码的帧数；目标 30 fps。">
+                <TextBlock Text="解码" Style="{StaticResource MetricLabel}" />
+                <StackPanel Orientation="Horizontal" Margin="0,3,0,0"><TextBlock x:Name="DecodeFpsValue" Text="—" Style="{StaticResource MetricValue}" /><TextBlock Text="fps" Style="{StaticResource MetricUnit}" /></StackPanel>
+              </StackPanel>
+              <StackPanel Grid.Column="2" ToolTip="界面每秒刷新次数；后台运行时暂停预览。">
+                <TextBlock Text="预览" Style="{StaticResource MetricLabel}" />
+                <StackPanel Orientation="Horizontal" Margin="0,3,0,0"><TextBlock x:Name="PreviewFpsValue" Text="—" Style="{StaticResource MetricValue}" /><TextBlock x:Name="PreviewFpsUnit" Text="fps" Style="{StaticResource MetricUnit}" /></StackPanel>
+              </StackPanel>
+              <StackPanel Grid.Column="3" ToolTip="距最近成功发布帧的时间，不代表手机到电脑的端到端延迟。250ms 内正常，超过 1 秒可能停更。">
+                <TextBlock Text="最近一帧" Style="{StaticResource MetricLabel}" />
+                <StackPanel Orientation="Horizontal" Margin="0,3,0,0"><TextBlock x:Name="FrameAgeValue" Text="—" Style="{StaticResource MetricValue}" /><TextBlock x:Name="FrameAgeUnit" Text="ms" Style="{StaticResource MetricUnit}" /></StackPanel>
+              </StackPanel>
+            </Grid>
+            <TextBlock x:Name="PhoneSummaryText" Text="手机统计：等待连接" FontSize="12"
+                       Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12" />
+            <Border Height="1" Background="{StaticResource Hairline}" />
+            <WrapPanel Margin="0,12,0,0">
+              <StackPanel Margin="0,0,16,10">
+                <TextBlock Text="镜头" Style="{StaticResource MetricLabel}" Margin="0,0,0,6" />
+                <StackPanel Orientation="Horizontal"><Button Content="后置" Tag="back" Click="SwitchCamera_Click" Style="{StaticResource QuietButton}" /><Button Content="前置" Tag="front" Click="SwitchCamera_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" /></StackPanel>
+              </StackPanel>
+              <StackPanel Margin="0,0,16,10">
+                <TextBlock Text="补光" Style="{StaticResource MetricLabel}" Margin="0,0,0,6" />
+                <StackPanel Orientation="Horizontal"><Button Content="关闭" Tag="off" Click="FlashButton_Click" Style="{StaticResource QuietButton}" /><Button Content="常亮" Tag="torch" Click="FlashButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" /></StackPanel>
+              </StackPanel>
+              <StackPanel Margin="0,0,16,10">
+                <TextBlock Text="方向" Style="{StaticResource MetricLabel}" Margin="0,0,0,6" />
+                <StackPanel Orientation="Horizontal"><Button x:Name="PortraitOrientationButton" Content="竖屏" Tag="portrait" Click="OrientationButton_Click" Style="{StaticResource QuietButton}" /><Button x:Name="LandscapeOrientationButton" Content="横屏" Tag="landscape" Click="OrientationButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" /></StackPanel>
+              </StackPanel>
+              <StackPanel Margin="0,0,0,10">
+                <TextBlock Text="画面操作" Style="{StaticResource MetricLabel}" Margin="0,0,0,6" />
+                <StackPanel Orientation="Horizontal">
+                  <Button Content="拍照" Tag="capture" Click="CommandButton_Click" Style="{StaticResource AccentButton}" ToolTip="遥控手机拍照" />
+                  <Button Content="保存画面" Click="SaveFrameButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" />
+                  <Button Content="设置" Click="SettingsButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" />
+                </StackPanel>
+              </StackPanel>
+            </WrapPanel>
+            <TextBlock Text="分辨率" Style="{StaticResource MetricLabel}" Margin="0,2,0,6" />
             <WrapPanel x:Name="ResolutionPanel" Orientation="Horizontal" />
+            <Grid Margin="0,10,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <TextBlock x:Name="OperationStatus" Text="未连接" Foreground="{StaticResource Muted}" FontSize="12"
+                         TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,12,0" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="预览缩放" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0" FontSize="12" />
+                <Button Content="−" Tag="out" Click="AdjustZoom_Click" Style="{StaticResource RoundButton}" Width="30" Height="30" ToolTip="缩小预览" AutomationProperties.Name="缩小预览" />
+                <Slider x:Name="ZoomSlider" Minimum="1" Maximum="4" Value="1" TickFrequency="0.25" Width="96" Margin="8,0" VerticalAlignment="Center" AutomationProperties.Name="预览缩放倍率" />
+                <Button Content="+" Tag="in" Click="AdjustZoom_Click" Style="{StaticResource RoundButton}" Width="30" Height="30" ToolTip="放大预览" AutomationProperties.Name="放大预览" />
+                <TextBlock Text="{Binding ElementName=ZoomSlider, Path=Value, StringFormat={}{0:F1}×}" Width="36" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource SignalInfo}" />
+              </StackPanel>
+            </Grid>
+            <Expander Header="诊断详情" IsExpanded="False" Foreground="{StaticResource Muted}" Margin="0,10,0,0"
+                      HorizontalContentAlignment="Stretch" AutomationProperties.Name="展开或收起诊断详情">
+              <StackPanel Margin="0,10,0,0">
+                <TextBlock x:Name="DiagnosticsStatus" Text="等待首帧" Foreground="#D8E0E9" FontSize="12" LineHeight="19" TextWrapping="Wrap" />
+                <TextBlock x:Name="PhoneDiagnosticsStatus" Text="手机统计：等待连接" Foreground="#D8E0E9" FontSize="12" LineHeight="19" TextWrapping="Wrap" Margin="0,6,0,0" />
+                <TextBlock Text="视频解码：CPU VP8 · 预览：WPF · 共享帧：BGR24" Foreground="{StaticResource Muted}" FontSize="11" Margin="0,6,0,0" />
+                <WrapPanel Margin="0,10,0,0">
+                  <Button Content="复制诊断信息" Click="CopyDiagnostics_Click" Style="{StaticResource QuietButton}" Margin="0,0,8,0" />
+                  <Button Content="打开日志目录" Click="OpenDiagnosticLogs_Click" Style="{StaticResource QuietButton}" />
+                </WrapPanel>
+              </StackPanel>
+            </Expander>
           </StackPanel>
-
-          <Grid Grid.Row="2" Grid.ColumnSpan="5" Margin="2,13,2,0">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-            <StackPanel Margin="0,0,10,0">
-              <TextBlock x:Name="OperationStatus" Text="未连接" Foreground="{StaticResource Muted}"
-                         TextTrimming="CharacterEllipsis" />
-              <TextBlock x:Name="DiagnosticsStatus" Text="诊断：等待首帧" Foreground="#CBD5E1"
-                         FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0" />
-              <TextBlock x:Name="PhoneDiagnosticsStatus" Text="手机统计：等待连接" Foreground="#CBD5E1"
-                         FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0" />
-              <TextBlock Text="视频解码：CPU VP8 · 预览：WPF · 共享帧：BGR24" Foreground="{StaticResource Muted}"
-                         FontSize="10" Margin="0,3,0,0" />
-              <Button Content="复制诊断信息" Click="CopyDiagnostics_Click" HorizontalAlignment="Left"
-                      Style="{StaticResource QuietButton}" Margin="0,5,0,0" Padding="8,3"
-                      ToolTip="复制当前帧统计、实际运行路径和虚拟相机最近日志" />
-              <Button Content="打开日志目录" Click="OpenDiagnosticLogs_Click" HorizontalAlignment="Left"
-                      Style="{StaticResource QuietButton}" Margin="0,4,0,0" Padding="8,3" />
-            </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-              <TextBlock Text="预览缩放" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0" />
-              <Button Content="−" Tag="out" Click="AdjustZoom_Click" Style="{StaticResource RoundButton}" ToolTip="缩小预览" />
-              <Slider x:Name="ZoomSlider" Minimum="1" Maximum="4" Value="1" TickFrequency="0.25"
-                      Width="132" Margin="10,0" VerticalAlignment="Center" ToolTip="仅缩放 Windows 预览，不改变手机镜头" />
-              <Button Content="+" Tag="in" Click="AdjustZoom_Click" Style="{StaticResource RoundButton}" ToolTip="放大预览" />
-              <TextBlock Text="{Binding ElementName=ZoomSlider, Path=Value, StringFormat={}{0:F1}×}"
-                         Width="42" Margin="9,0,0,0" VerticalAlignment="Center" Foreground="#D7DBD8" />
-            </StackPanel>
-          </Grid>
-        </Grid>
+        </ScrollViewer>
       </Border>
     </Grid>
   </Grid>
