@@ -179,7 +179,8 @@ public sealed class ControlClient : IAsyncDisposable
                 return;
             }
 
-            var requestId = root.TryGetProperty("requestId", out var idElement)
+            var requestId = root.TryGetProperty("requestId", out var idElement) &&
+                            idElement.ValueKind == JsonValueKind.String
                 ? idElement.GetString()
                 : null;
             if (requestId is null || !_pending.TryGetValue(requestId, out var completion)) return;
@@ -200,6 +201,11 @@ public sealed class ControlClient : IAsyncDisposable
         catch (JsonException)
         {
             // A malformed response cannot be correlated safely; request timeout handles it.
+        }
+        catch (InvalidOperationException)
+        {
+            // A message with an unexpected shape is ignored rather than
+            // breaking the receive loop.
         }
     }
 
