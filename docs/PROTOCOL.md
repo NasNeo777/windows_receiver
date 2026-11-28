@@ -18,3 +18,7 @@
 - `stream.start` / `stream.stop`：启停 WebRTC 视频。
 - `ping`：连通性探测。
 
+## 手机主动事件
+
+- `event.notify`（`event` 为 `frame.save`）：手机请求电脑保存当前画面。Windows 保存后用 `event.ack` 回执，`requestId` 与请求一致，`success` 表示是否真的写入了文件。
+
