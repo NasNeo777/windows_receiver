@@ -86,7 +86,9 @@ public sealed class SharedFrameWriter : IDisposable
             _view.Write(8, writing);
             _view.WriteArray(HeaderSize, frame.Bgr24, 0, dataLength);
             WriteHeader(writing, frame.Width, frame.Height, frame.Stride, dataLength, 0);
-            _view.Flush();
+            // Readers use the same mapped pages; disk durability is unnecessary.
+            // Flushing the entire mapping here blocks the video decode callback.
+            Thread.MemoryBarrier();
             _view.Write(8, writing + 1); // even means complete
             _sequence = writing + 1;
         }

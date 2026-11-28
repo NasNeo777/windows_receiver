@@ -189,15 +189,15 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
     /// Reads the picture size out of a media type.
     ///
     /// The size is stored as one 64 bit value that carries the width in the
-    /// lower and the height in the upper half, so it has to be unpacked.
+    /// upper and the height in the lower half, so it has to be unpacked.
     /// </summary>
     private static bool TryGetFrameSize(IMFMediaType type, out uint width, out uint height)
     {
         width = 0;
         height = 0;
         if (type.GetUINT64(Constants.MF_MT_FRAME_SIZE, out var packed).IsError) return false;
-        width = (uint)(packed & 0xFFFFFFFF);
-        height = (uint)(packed >> 32);
+        width = (uint)(packed >> 32);
+        height = (uint)(packed & 0xFFFFFFFF);
         return width > 0 && height > 0;
     }
 

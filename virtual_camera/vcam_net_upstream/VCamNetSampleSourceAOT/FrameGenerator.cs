@@ -74,7 +74,7 @@ public class FrameGenerator : IDisposable
         _converter!.Object.SetInputType(0, inputType.Object, 0).ThrowOnError();
 
         Functions.MFCreateMediaType(out var outputObj).ThrowOnError();
-        using var outputType = new ComObject<IMFMediaType>(inputObj);
+        using var outputType = new ComObject<IMFMediaType>(outputObj);
         outputType.Set(Constants.MF_MT_MAJOR_TYPE, Constants.MFMediaType_Video);
         outputType.Set(Constants.MF_MT_SUBTYPE, Constants.MFVideoFormat_NV12);
         outputType.SetSize(Constants.MF_MT_FRAME_SIZE, width, height);

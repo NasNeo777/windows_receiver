@@ -81,7 +81,7 @@ internal static class BgrToBgra
                 var sourceRow = sourcePtr + (long)y * sourceStride;
                 var targetRow = target + (long)y * targetStride;
                 var x = 0;
-                for (; x + 4 <= width; x += 4)
+                for (; x * 3L + 16 <= width * 3L; x += 4)
                 {
                     // The load is intentionally unaligned: four pixels are twelve
                     // bytes, so the group does not line up with a vector.
@@ -142,7 +142,7 @@ internal static class BgrToBgra
             var targetRow = y * targetStride;
             var x = 0;
 
-            for (; x + 4 <= width; x += 4)
+            for (; x * 3L + 16 <= width * 3L; x += 4)
             {
                 // The load is intentionally unaligned: four pixels are twelve
                 // bytes, so the group does not line up with a vector.
