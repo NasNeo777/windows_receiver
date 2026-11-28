@@ -51,10 +51,10 @@ close_framegrabber (AcqHandle)
 ## 输出约定
 
 - Media Foundation 输出：RGB32，分辨率跟随手机真实采集尺寸，30 fps。
-- 手机输入：1280×720、1920×1080 或最高 3840×2160 BGR24。
+- 手机输入：BGR24，使用实际采集尺寸；支持 3840×2160、2268×4032、4032×2268 等手机高分辨率帧。单边上限 4096，总像素上限 4096×3072。
 - 虚拟相机按比例缩放并黑边适配到输出尺寸，不拉伸画面。
 - 手机断流时保持虚拟相机句柄有效并输出等待画面。
-- 共享帧文件：`%ProgramData%\Ant Mobile Camera\frame-v1.bin`。
+- 共享帧文件：`%ProgramData%\Ant Mobile Camera\frame-v2.bin`。
 - 写入端与读取端都以 `FileShare.ReadWrite` 打开该文件；写入端独占会导致相机侧读帧失败、退回占位画面。
 
 ## 卸载
