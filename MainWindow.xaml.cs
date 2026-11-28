@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private readonly ControlClient _control = new();
     private readonly WebRtcReceiverService _receiver = new();
     private readonly SharedFrameWriter _sharedFrames = new();
+    private readonly VirtualCameraService _virtualCamera = new();
     private readonly Dictionary<string, DiscoveredDevice> _byId = [];
     private VideoFrame? _latestFrame;
     private WriteableBitmap? _previewBitmap;
@@ -34,6 +35,20 @@ public partial class MainWindow : Window
         _receiver.ConnectionStateChanged += (_, state) =>
             Dispatcher.BeginInvoke(() => OperationStatus.Text = $"视频连接：{state}");
         _discovery.Start();
+        Loaded += MainWindow_Loaded;
+    }
+
+    private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await Task.Run(_virtualCamera.Start);
+            OperationStatus.Text = "虚拟相机已就绪 · 等待手机连接";
+        }
+        catch (Exception error)
+        {
+            OperationStatus.Text = $"虚拟相机未安装 · {error.Message}";
+        }
     }
 
     private void Discovery_DeviceSeen(object? sender, DiscoveredDevice incoming)
@@ -227,6 +242,7 @@ public partial class MainWindow : Window
         await _control.DisposeAsync();
         await _discovery.DisposeAsync();
         _sharedFrames.Dispose();
+        _virtualCamera.Dispose();
         base.OnClosed(e);
     }
 }
