@@ -49,7 +49,11 @@ public sealed class VirtualCameraInstallerService
         }
     }
 
-    public Task UninstallAsync() => RunElevatedScriptAsync("Uninstall-VirtualCamera.ps1");
+    public async Task UninstallAsync()
+    {
+        await RunElevatedScriptAsync("Uninstall-VirtualCamera.ps1");
+        if (IsInstalled) throw new InvalidOperationException("卸载后虚拟相机仍已注册，请关闭 HALCON 后重试。");
+    }
 
     private static string PreparePayloadDirectory()
     {

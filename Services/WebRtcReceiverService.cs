@@ -4,6 +4,7 @@ using SIPSorcery.Net;
 using SIPSorcery.SIP.App;
 using SIPSorceryMedia.Abstractions;
 using Vpx.Net;
+using System.Threading.Channels;
 
 namespace Ant.MobileCamera.Receiver.Services;
 
@@ -11,6 +12,8 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
 {
     private RTCPeerConnection? _peerConnection;
     private Vp8NetVideoEncoderEndPoint? _videoEndPoint;
+    private Channel<VideoFrame>? _frames;
+    private Task? _frameConsumer;
 
     public event EventHandler<VideoFrame>? FrameReady;
     public event EventHandler<RTCPeerConnectionState>? ConnectionStateChanged;
@@ -18,6 +21,19 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     public async Task<string> CreateOfferAsync()
     {
         await StopAsync();
+
+        var frames = Channel.CreateBounded<VideoFrame>(new BoundedChannelOptions(1)
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.DropOldest,
+        });
+        _frames = frames;
+        _frameConsumer = Task.Run(async () =>
+        {
+            await foreach (var frame in frames.Reader.ReadAllAsync())
+                FrameReady?.Invoke(this, frame);
+        });
 
         var peer = new RTCPeerConnection(null);
         var videoEndPoint = new Vp8NetVideoEncoderEndPoint();
@@ -63,7 +79,10 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         VideoPixelFormatsEnum pixelFormat)
     {
         if (pixelFormat != VideoPixelFormatsEnum.Bgr || width == 0 || height == 0) return;
-        FrameReady?.Invoke(this, new VideoFrame(
+        // The decoder owns sample. Copy before returning, then let an independent
+        // consumer publish/display only the latest decoded frame. Never queue
+        // compressed VP8 frames this way: those have inter-frame dependencies.
+        Volatile.Read(ref _frames)?.Writer.TryWrite(new VideoFrame(
             sample.ToArray(),
             checked((int)width),
             checked((int)height),
@@ -71,7 +90,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             DateTimeOffset.UtcNow));
     }
 
-    public Task StopAsync()
+    public async Task StopAsync()
     {
         var peer = Interlocked.Exchange(ref _peerConnection, null);
         var video = Interlocked.Exchange(ref _videoEndPoint, null);
@@ -81,7 +100,9 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             video.Dispose();
         }
         peer?.Close("receiver stopped");
-        return Task.CompletedTask;
+        Interlocked.Exchange(ref _frames, null)?.Writer.TryComplete();
+        var consumer = Interlocked.Exchange(ref _frameConsumer, null);
+        if (consumer is not null) await consumer;
     }
 
     public async ValueTask DisposeAsync() => await StopAsync();

@@ -86,7 +86,7 @@ public partial class MainWindow : Window
         await RunVirtualCameraSetupAsync(async () =>
         {
             VirtualCameraStatus.Text = "正在停止并卸载…";
-            _virtualCamera.Dispose();
+            await Task.Run(_virtualCamera.Dispose);
             await _virtualCameraInstaller.UninstallAsync();
             VirtualCameraStatus.Text = "未安装";
             // The media source is hosted inside this app, so the DLL stays
@@ -115,6 +115,7 @@ public partial class MainWindow : Window
         catch (Exception error)
         {
             OperationStatus.Text = $"虚拟相机操作失败：{error.Message}";
+            MessageBox.Show(this, error.ToString(), "虚拟相机操作失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {

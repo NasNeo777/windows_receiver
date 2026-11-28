@@ -2,8 +2,9 @@ $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"") -Wait
-    exit $LASTEXITCODE
+    $process = Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"") -Wait -PassThru -WindowStyle Hidden
+    if ($process.ExitCode -ne 0) { throw "Virtual camera uninstall failed: $($process.ExitCode)" }
+    return
 }
 
 # regsvr32.exe is a GUI subsystem binary. Calling it with the call operator

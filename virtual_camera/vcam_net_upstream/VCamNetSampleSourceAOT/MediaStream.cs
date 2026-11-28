@@ -299,7 +299,12 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             return Constants.E_POINTER;
         }
 
+        // SetAllocator borrows this pointer. FromPointer consumes an owned
+        // reference, so retain our own reference before wrapping it.
+        Marshal.AddRef(allocator);
+        var previous = _allocator;
         _allocator = DirectN.Extensions.Com.ComObject.FromPointer<IMFVideoSampleAllocatorEx>(allocator);
+        previous?.Dispose();
         if (_allocator == null)
         {
             ComHosting.Trace($"E_NOINTERFACE");
@@ -539,17 +544,8 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                     queue.Object.QueueEventParamUnk((uint)MF_EVENT_TYPE.MEMediaSample, Guid.Empty, Constants.S_OK, unk).ThrowOnError();
                 });
 
-                // The allocator hands out a fixed number of samples and holds
-                // on to them, so the memory would pile up over a long run.
-                // A full collection every few frames froze the picture for a
-                // moment, because it stops every thread while it runs. The
-                // collection is left to the runtime instead, and only the
-                // allocation of the samples is nudged when the count gets
-                // high.
-                if (_generator.FrameCount % (NUM_ALLOCATOR_SAMPLES * 20) == 0)
-                {
-                    GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
-                }
+                // Sample ownership is handled by the COM wrappers and queue.
+                // Forced collections here pause other work in the camera host.
                 return Constants.S_OK;
             }
         }

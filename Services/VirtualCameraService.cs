@@ -1,4 +1,5 @@
 using DirectN;
+using System.Collections.Concurrent;
 
 namespace Ant.MobileCamera.Receiver.Services;
 
@@ -7,8 +8,34 @@ public sealed class VirtualCameraService : IDisposable
     private const string SourceClsid = "{570b1532-4fcb-472f-ae37-b5daf86abfd4}";
     private IComObject<IMFVirtualCamera>? _camera;
     private bool _mediaFoundationStarted;
+    private readonly BlockingCollection<Action> _operations = new();
+    private readonly Thread _ownerThread;
 
-    public void Start()
+    public VirtualCameraService()
+    {
+        _ownerThread = new Thread(() =>
+        {
+            foreach (var operation in _operations.GetConsumingEnumerable()) operation();
+        }) { IsBackground = true, Name = "AntCamera Media Foundation" };
+        _ownerThread.SetApartmentState(ApartmentState.MTA);
+        _ownerThread.Start();
+    }
+
+    private void Invoke(Action operation)
+    {
+        if (Thread.CurrentThread == _ownerThread) { operation(); return; }
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _operations.Add(() =>
+        {
+            try { operation(); completion.SetResult(); }
+            catch (Exception error) { completion.SetException(error); }
+        });
+        completion.Task.GetAwaiter().GetResult();
+    }
+
+    public void Start() => Invoke(StartCore);
+
+    private void StartCore()
     {
         if (_camera is not null) return;
         try
@@ -30,18 +57,28 @@ public sealed class VirtualCameraService : IDisposable
         }
         catch
         {
-            Dispose();
+            StopCore();
             throw;
         }
     }
 
-    public void Dispose()
+    public void Dispose() => Invoke(StopCore);
+
+    private void StopCore()
     {
         if (_camera is not null)
         {
-            _camera.Object.Remove();
-            _camera.Dispose();
+            var camera = _camera;
             _camera = null;
+            try
+            {
+                camera.Object.Remove().ThrowOnError();
+            }
+            finally
+            {
+                try { camera.Object.Shutdown().ThrowOnError(); }
+                finally { camera.Dispose(); }
+            }
         }
         if (_mediaFoundationStarted)
         {

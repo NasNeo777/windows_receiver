@@ -1,16 +1,24 @@
 param(
-    [string]$SourceDirectory = (Join-Path $PSScriptRoot '..\vcam_net_upstream\VCamNetSampleSourceAOT\bin\x64\Release\net10.0-windows10.0.22621.0\win-x64\publish')
+    [string]$SourceDirectory = (Join-Path $PSScriptRoot '..\vcam_net_upstream\VCamNetSampleSourceAOT\bin\x64\Release\net10.0-windows10.0.22621.0\win-x64\publish'),
+    [string]$ErrorLogPath
 )
 
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-SourceDirectory', "`"$SourceDirectory`"")
-    Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait
-    exit $LASTEXITCODE
+    $SourceDirectory = (Resolve-Path -LiteralPath $SourceDirectory).Path
+    $ErrorLogPath = Join-Path $env:TEMP ('AntCamera-install-' + [Guid]::NewGuid().ToString('N') + '.log')
+    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-SourceDirectory', "`"$SourceDirectory`"", '-ErrorLogPath', "`"$ErrorLogPath`"")
+    $elevated = Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+    if ($elevated.ExitCode -ne 0) {
+        $detail = if (Test-Path -LiteralPath $ErrorLogPath) { Get-Content -LiteralPath $ErrorLogPath -Raw } else { 'No error log was written. The elevated process may not have started.' }
+        throw "Virtual camera install failed (exit $($elevated.ExitCode)). Log: $ErrorLogPath`n$detail"
+    }
+    return
 }
 
+try {
 $source = (Resolve-Path -LiteralPath $SourceDirectory).Path
 $sourceDll = Join-Path $source 'VCamNetSampleSourceAOT.dll'
 if (-not (Test-Path -LiteralPath $sourceDll)) { throw "Virtual camera DLL not found: $sourceDll" }
@@ -39,3 +47,10 @@ $clsidKey = 'HKLM:\SOFTWARE\Classes\CLSID\{570b1532-4fcb-472f-ae37-b5daf86abfd4}
 if (-not (Test-Path -LiteralPath $clsidKey)) { throw 'regsvr32 did not register the media source.' }
 
 Write-Host 'Ant Mobile Camera virtual source installed.' -ForegroundColor Green
+} catch {
+    if ($ErrorLogPath) {
+        ($_ | Out-String) + [Environment]::NewLine + $_.ScriptStackTrace |
+            Set-Content -LiteralPath $ErrorLogPath -Encoding UTF8
+    }
+    throw
+}
