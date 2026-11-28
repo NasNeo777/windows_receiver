@@ -35,6 +35,27 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     private uint _remoteVideoSsrc;
     private long _feedbackReports;
     private string _feedbackStatus = "未协商";
+    private ReceiverDiagnosticsLog? _sessionLog;
+    private Timer? _statisticsTimer;
+    private readonly object _statisticsGate = new();
+    private int _feedbackSending;
+    private long _rtpPackets, _rtpBytes, _feedbackTimestampFallbacks;
+    private long _lastPacketTick, _lastEncodedTick, _lastDecodedTick;
+    private long _decodeTotalTicks, _decodeMaxTicks, _decodeCount, _queueMaxTicks;
+    private long _previousStatsPackets, _previousStatsBytes, _previousStatsEncoded, _previousStatsDecoded, _lastStatisticsTick;
+    private long _previousAllocated;
+    private double _previousCpuMilliseconds;
+    public string? DiagnosticLogPath => _sessionLog?.FilePath;
+    public string? DiagnosticLogError => _sessionLog?.Error;
+    public string ReadDiagnosticTail() => _sessionLog?.ReadTail() ?? "尚无接收会话日志。";
+    public void LogPhoneStats(System.Text.Json.JsonElement data)
+    {
+        if (_peerConnection is not null) _sessionLog?.Write("phone-stats", data);
+    }
+    public void LogPreview(string summary)
+    {
+        if (_peerConnection is not null) _sessionLog?.Write("preview", new { summary });
+    }
     public string FeedbackStatus => Volatile.Read(ref _feedbackStatus);
     public long FeedbackReports => Interlocked.Read(ref _feedbackReports);
     public long DecodedFrames => Interlocked.Read(ref _decodedFrames);
@@ -48,6 +69,21 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     public async Task<string> CreateOfferAsync()
     {
         await StopAsync();
+        try { return await CreateOfferCoreAsync(); }
+        catch { await StopAsync(); throw; }
+    }
+
+    private async Task<string> CreateOfferCoreAsync()
+    {
+        _sessionLog = new ReceiverDiagnosticsLog();
+        _sessionLog.Write("session-start", new { process = Environment.ProcessId, codec = "VP8", decoder = "CPU", decodeQueueCapacity = 8 });
+        _previousStatsPackets = Interlocked.Read(ref _rtpPackets);
+        _previousStatsBytes = Interlocked.Read(ref _rtpBytes);
+        _previousStatsEncoded = EncodedFrames;
+        _previousStatsDecoded = DecodedFrames;
+        _lastStatisticsTick = System.Diagnostics.Stopwatch.GetTimestamp();
+        _previousAllocated = GC.GetTotalAllocatedBytes(false);
+        using (var process = System.Diagnostics.Process.GetCurrentProcess()) _previousCpuMilliseconds = process.TotalProcessorTime.TotalMilliseconds;
 
         var frames = Channel.CreateBounded<VideoFrame>(new BoundedChannelOptions(1)
         {
@@ -66,7 +102,9 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         });
 
         var peer = new RTCPeerConnection(null);
+        _peerConnection = peer;
         var videoEndPoint = new Vp8NetVideoEncoderEndPoint();
+        _videoEndPoint = videoEndPoint;
         videoEndPoint.OnVideoSinkDecodedSample += OnDecodedFrame;
         videoEndPoint.RestrictFormats(format => format.Codec == VideoCodecsEnum.VP8);
         var decodeQueue = Channel.CreateBounded<EncodedFrame>(new BoundedChannelOptions(8)
@@ -81,15 +119,29 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             await foreach (var frame in decodeQueue.Reader.ReadAllAsync())
             {
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
-                Volatile.Write(ref _decodeQueueMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(frame.Arrived, started).TotalMilliseconds);
+                var queuedTicks = started - frame.Arrived;
+                ObserveMax(ref _queueMaxTicks, queuedTicks);
+                Volatile.Write(ref _decodeQueueMilliseconds, queuedTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
                 try { videoEndPoint.GotVideoFrame(frame.Endpoint, frame.Timestamp, frame.Data, frame.Format); }
                 catch (Exception error)
                 {
-                    lock (_decodeGate) _waitingForKeyframe = true;
+                    lock (_decodeGate)
+                    {
+                        _waitingForKeyframe = true;
+                        while (decodeQueue.Reader.TryRead(out _)) Interlocked.Increment(ref _decodeQueueDrops);
+                    }
+                    _sessionLog?.Write("decode-error", new { error = error.ToString() });
                     FrameProcessingFailed?.Invoke(this, error);
                     RequestKeyframe(peer);
                 }
-                finally { Volatile.Write(ref _decodeMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds); }
+                finally
+                {
+                    var elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - started;
+                    Interlocked.Add(ref _decodeTotalTicks, elapsed);
+                    Interlocked.Increment(ref _decodeCount);
+                    ObserveMax(ref _decodeMaxTicks, elapsed);
+                    Volatile.Write(ref _decodeMilliseconds, elapsed * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                }
             }
         });
 
@@ -101,6 +153,9 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         peer.OnRtpPacketReceived += (_, media, packet) =>
         {
             if (media != SDPMediaTypesEnum.video) return;
+            Interlocked.Increment(ref _rtpPackets);
+            Interlocked.Add(ref _rtpBytes, packet.Header.Length + packet.Header.PayloadSize);
+            Interlocked.Exchange(ref _lastPacketTick, System.Diagnostics.Stopwatch.GetTimestamp());
             lock (_feedbackGate)
             {
                 if (_transportExtensionId == 0) return;
@@ -112,6 +167,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
                     _transportFeedback = new TransportFeedback();
                 }
                 var received = packet.Header.ReceivedTime;
+                if (received == default) Interlocked.Increment(ref _feedbackTimestampFallbacks);
                 var microseconds = received == default ? DateTime.UtcNow.Ticks / 10 : received.ToUniversalTime().Ticks / 10;
                 _transportFeedback.Record(sequence.Value, microseconds);
             }
@@ -119,6 +175,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         peer.OnVideoFrameReceived += (endpoint, timestamp, encoded, format) =>
         {
             Interlocked.Increment(ref _encodedFrames);
+            Interlocked.Exchange(ref _lastEncodedTick, System.Diagnostics.Stopwatch.GetTimestamp());
             // Keep RTP reception and TWCC feedback independent of CPU decoding.
             // A VP8 dependency chain cannot use DropOldest: recover at a keyframe.
             var keyframe = encoded.Length > 0 && (encoded[0] & 1) == 0;
@@ -128,7 +185,6 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
                 if (_waitingForKeyframe && !keyframe)
                 {
                     Interlocked.Increment(ref _decodeQueueDrops);
-                    RequestKeyframe(peer);
                     return;
                 }
                 if (keyframe) _waitingForKeyframe = false;
@@ -138,19 +194,21 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
                 while (decodeQueue.Reader.TryRead(out _)) Interlocked.Increment(ref _decodeQueueDrops);
                 if (keyframe && decodeQueue.Writer.TryWrite(frame)) _waitingForKeyframe = false;
                 else Interlocked.Increment(ref _decodeQueueDrops);
-                RequestKeyframe(peer);
+                _sessionLog?.Write("decode-queue-overflow", new { capacity = 8, waitingForKeyframe = _waitingForKeyframe, drops = DecodeQueueDrops });
             }
         };
         peer.OnVideoFormatsNegotiated += formats =>
             videoEndPoint.SetVideoSinkFormat(formats.First());
         peer.onconnectionstatechange += state =>
         {
+            _sessionLog?.Write("connection-state", new { state = state.ToString() });
             ConnectionStateChanged?.Invoke(this, state);
         };
 
         _peerConnection = peer;
         _videoEndPoint = videoEndPoint;
         _feedbackTimer = new Timer(_ => SendTransportFeedback(peer), null, 100, 100);
+        _statisticsTimer = new Timer(_ => RecordStatistics(), null, 1000, 1000);
 
         var offer = peer.createOffer();
         await peer.setLocalDescription(offer);
@@ -178,23 +236,42 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             }
             Volatile.Write(ref _feedbackStatus, _transportExtensionId > 0 ? $"TWCC 已协商 ext={_transportExtensionId}" : "对端未协商 TWCC");
         }
+        _sessionLog?.Write("feedback-negotiated", new { extensionId = _transportExtensionId, status = FeedbackStatus });
         return Task.CompletedTask;
     }
 
     private void SendTransportFeedback(RTCPeerConnection peer)
     {
+        if (Interlocked.CompareExchange(ref _feedbackSending, 1, 0) != 0) return;
         try
         {
+            if (!ReferenceEquals(peer, _peerConnection)) return;
+            if (Volatile.Read(ref _waitingForKeyframe)) RequestKeyframe(peer);
+            var reports = new List<byte[]>(4);
             lock (_feedbackGate)
             {
                 if (!ReferenceEquals(peer, _peerConnection) || _transportExtensionId == 0 || _remoteVideoSsrc == 0) return;
-                var report = _transportFeedback.Build(peer.VideoRtcpSession?.Ssrc ?? 0, _remoteVideoSsrc);
-                if (report is null) return;
+                // Drain enough feedback batches for a high-bitrate frame. A
+                // socket write must never hold the RTP reception lock.
+                for (var index = 0; index < 8; index++)
+                {
+                    var report = _transportFeedback.Build(peer.VideoRtcpSession?.Ssrc ?? 0, _remoteVideoSsrc);
+                    if (report is null) break;
+                    reports.Add(report);
+                }
+            }
+            foreach (var report in reports)
+            {
                 peer.SendRtcpRaw(SDPMediaTypesEnum.video, report);
                 Interlocked.Increment(ref _feedbackReports);
             }
         }
-        catch (Exception error) { Volatile.Write(ref _feedbackStatus, $"TWCC 发送失败：{error.Message}"); }
+        catch (Exception error)
+        {
+            Volatile.Write(ref _feedbackStatus, $"TWCC 发送失败：{error.Message}");
+            _sessionLog?.Write("feedback-error", new { error = error.ToString() });
+        }
+        finally { Interlocked.Exchange(ref _feedbackSending, 0); }
     }
 
     private void RequestKeyframe(RTCPeerConnection peer)
@@ -208,6 +285,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             var remote = peer.VideoRemoteTrack?.Ssrc ?? 0;
             if (remote != 0) peer.SendRtcpFeedback(SDPMediaTypesEnum.video,
                 new RTCPFeedback(peer.VideoRtcpSession?.Ssrc ?? 0, remote, PSFBFeedbackTypesEnum.PLI));
+            _sessionLog?.Write("keyframe-request", new { sent = remote != 0 });
         }
         catch (Exception error) { FrameProcessingFailed?.Invoke(this, error); }
     }
@@ -221,6 +299,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     {
         if (pixelFormat != VideoPixelFormatsEnum.Bgr || width == 0 || height == 0) return;
         Interlocked.Increment(ref _decodedFrames);
+        Interlocked.Exchange(ref _lastDecodedTick, System.Diagnostics.Stopwatch.GetTimestamp());
         // The decoder owns sample. Copy before returning, then let an independent
         // consumer publish/display only the latest decoded frame. Never queue
         // compressed VP8 frames this way: those have inter-frame dependencies.
@@ -234,6 +313,8 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
 
     public async Task StopAsync()
     {
+        var statisticsTimer = Interlocked.Exchange(ref _statisticsTimer, null);
+        if (statisticsTimer is not null) await statisticsTimer.DisposeAsync();
         var feedbackTimer = Interlocked.Exchange(ref _feedbackTimer, null);
         if (feedbackTimer is not null) await feedbackTimer.DisposeAsync();
         lock (_feedbackGate)
@@ -263,6 +344,74 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         Interlocked.Exchange(ref _frames, null)?.Writer.TryComplete();
         var consumer = Interlocked.Exchange(ref _frameConsumer, null);
         if (consumer is not null) await consumer;
+        if (_sessionLog is not null)
+        {
+            _sessionLog.Write("session-stop", new { encoded = EncodedFrames, decoded = DecodedFrames, drops = DecodeQueueDrops });
+            await _sessionLog.DisposeAsync();
+        }
+    }
+
+    private static void ObserveMax(ref long location, long value)
+    {
+        var previous = Interlocked.Read(ref location);
+        while (value > previous)
+        {
+            var found = Interlocked.CompareExchange(ref location, value, previous);
+            if (found == previous) return;
+            previous = found;
+        }
+    }
+
+    private void RecordStatistics()
+    {
+        if (!Monitor.TryEnter(_statisticsGate)) return;
+        try
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var seconds = Math.Max(0.001, System.Diagnostics.Stopwatch.GetElapsedTime(_lastStatisticsTick, now).TotalSeconds);
+            var packets = Interlocked.Read(ref _rtpPackets);
+            var bytes = Interlocked.Read(ref _rtpBytes);
+            var encoded = EncodedFrames;
+            var decoded = DecodedFrames;
+            var decodeCount = Interlocked.Exchange(ref _decodeCount, 0);
+            var decodeTicks = Interlocked.Exchange(ref _decodeTotalTicks, 0);
+            var decodeMax = Interlocked.Exchange(ref _decodeMaxTicks, 0);
+            var queueMax = Interlocked.Exchange(ref _queueMaxTicks, 0);
+            var allocated = GC.GetTotalAllocatedBytes(false);
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            var cpu = process.TotalProcessorTime.TotalMilliseconds;
+            double? Age(long timestamp) => timestamp == 0 ? null : System.Diagnostics.Stopwatch.GetElapsedTime(timestamp, now).TotalMilliseconds;
+            _sessionLog?.Write("metrics", new
+            {
+                intervalSeconds = seconds,
+                rtpPacketsPerSecond = (packets - _previousStatsPackets) / seconds,
+                rtpKbps = (bytes - _previousStatsBytes) * 8 / seconds / 1000,
+                completeFramesPerSecond = (encoded - _previousStatsEncoded) / seconds,
+                decodedFramesPerSecond = (decoded - _previousStatsDecoded) / seconds,
+                decodeAverageMs = decodeCount == 0 ? 0 : decodeTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / decodeCount,
+                decodeMaxMs = decodeMax * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
+                queueMaxMs = queueMax * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
+                queueDepth = _decodeQueue?.Reader.Count ?? 0,
+                queueDrops = DecodeQueueDrops,
+                waitingForKeyframe = Volatile.Read(ref _waitingForKeyframe),
+                packetAgeMs = Age(Interlocked.Read(ref _lastPacketTick)),
+                completeFrameAgeMs = Age(Interlocked.Read(ref _lastEncodedTick)),
+                decodedFrameAgeMs = Age(Interlocked.Read(ref _lastDecodedTick)),
+                twccReports = FeedbackReports,
+                twccTimestampFallbacks = Interlocked.Read(ref _feedbackTimestampFallbacks),
+                feedback = FeedbackStatus,
+                cpuPercent = (cpu - _previousCpuMilliseconds) / (seconds * 1000 * Environment.ProcessorCount) * 100,
+                workingSetMb = process.WorkingSet64 / 1048576.0,
+                allocationMbPerSecond = (allocated - _previousAllocated) / seconds / 1048576,
+                gc0 = GC.CollectionCount(0), gc1 = GC.CollectionCount(1), gc2 = GC.CollectionCount(2),
+                logDrops = _sessionLog?.DroppedEntries,
+            });
+            _previousStatsPackets = packets; _previousStatsBytes = bytes;
+            _previousStatsEncoded = encoded; _previousStatsDecoded = decoded;
+            _lastStatisticsTick = now; _previousAllocated = allocated; _previousCpuMilliseconds = cpu;
+        }
+        catch (Exception error) { _sessionLog?.Write("metrics-error", new { error = error.Message }); }
+        finally { Monitor.Exit(_statisticsGate); }
     }
 
     public async ValueTask DisposeAsync() => await StopAsync();

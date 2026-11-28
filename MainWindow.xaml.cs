@@ -774,6 +774,8 @@ public partial class MainWindow : Window
             using var registration = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
                 @"SOFTWARE\Classes\CLSID\{570b1532-4fcb-472f-ae37-b5daf86abfd4}\InprocServer32");
             text += $"虚拟相机：{registration?.GetValue(null)}\n本次 APP 启动：{_diagnosticSessionStarted:O}\n手机统计：{_phoneStatsJson}\n";
+            text += $"接收会话日志：{_receiver.DiagnosticLogPath ?? "未创建"}\n{_receiver.ReadDiagnosticTail()}\n";
+            if (_receiver.DiagnosticLogError is { } logError) text += $"日志写入错误：{logError}\n";
             var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Ant Mobile Camera");
             if (Directory.Exists(directory))
             {
@@ -787,7 +789,10 @@ public partial class MainWindow : Window
                     if (stream.Length > 32768) stream.Seek(-32768, SeekOrigin.End);
                     using var reader = new StreamReader(stream);
                     var currentLines = reader.ReadToEnd().Split('\n').Where(line =>
-                        line.Length >= 28 && DateTimeOffset.TryParse(line[..28], out var time) && time.UtcDateTime >= _diagnosticSessionStarted);
+                        line.Length >= 28 && DateTimeOffset.TryParse(line[..28], out var time) && time.UtcDateTime >= _diagnosticSessionStarted).ToArray();
+                    var registered = registration?.GetValue(null) as string;
+                    if (registered is not null && currentLines.Any(line => line.Contains("stream-created dll=") && !line.TrimEnd().EndsWith(registered, StringComparison.OrdinalIgnoreCase)))
+                        text += "注意：以下宿主加载了与当前注册路径不同的旧虚拟相机 DLL。\n";
                     text += $"\n日志：{log.Name}（仅本次 APP 启动后的记录）\n{string.Join('\n', currentLines)}\n";
                 }
             }
@@ -795,6 +800,17 @@ public partial class MainWindow : Window
             OperationStatus.Text = "诊断信息已复制。";
         }
         catch (Exception error) { OperationStatus.Text = $"复制诊断失败：{error.Message}"; }
+    }
+
+    private void OpenDiagnosticLogs_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AntCamera", "Logs");
+            Directory.CreateDirectory(directory);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(directory) { UseShellExecute = true });
+        }
+        catch (Exception error) { OperationStatus.Text = $"打开日志目录失败：{error.Message}"; }
     }
 
     private void UpdateDiagnostics()
@@ -814,6 +830,8 @@ public partial class MainWindow : Window
         DiagnosticsStatus.Text += $" · 解码排队 {_receiver.DecodeQueueMilliseconds:F1}ms · 溢出/恢复丢帧 {_receiver.DecodeQueueDrops}";
         var error = Volatile.Read(ref _frameProcessingError);
         if (error is not null) DiagnosticsStatus.Text += $"\n帧处理失败：{error}";
+        if (_receiver.DiagnosticLogError is { } logError) DiagnosticsStatus.Text += $"\n日志写入失败：{logError}";
+        _receiver.LogPreview(DiagnosticsStatus.Text);
         _previousDecoded = decoded;
         _previousEncoded = encoded;
         _previousRendered = rendered;
@@ -831,6 +849,7 @@ public partial class MainWindow : Window
             if (generation != _phoneStatsGeneration) return;
             EnsureSuccess(response);
             _phoneStatsJson = response.Payload.GetRawText();
+            _receiver.LogPhoneStats(response.Payload);
             var descriptions = new List<string>();
             if (response.Payload.TryGetProperty("reports", out var reports))
             foreach (var report in reports.EnumerateArray())

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text;
 using System.Threading.Channels;
 
 namespace Ant.MobileCamera.Receiver.Services;
@@ -29,6 +30,8 @@ public sealed class ReceiverDiagnosticsLog : IAsyncDisposable
         try
         {
             var entry = JsonSerializer.Serialize(new { time = DateTimeOffset.UtcNow, name, data });
+            if (entry.Length > 32768)
+                entry = JsonSerializer.Serialize(new { time = DateTimeOffset.UtcNow, name, truncated = true, preview = entry[..16000] });
             if (!_entries.Writer.TryWrite(entry)) Interlocked.Increment(ref _dropped);
         }
         catch (Exception error) { Volatile.Write(ref _error, error.Message); }
@@ -48,21 +51,30 @@ public sealed class ReceiverDiagnosticsLog : IAsyncDisposable
             }
             StreamWriter Open() => new(new FileStream(FilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite));
             var writer = Open();
+            var writtenBytes = writer.BaseStream.Length;
             try
             {
                 while (await _entries.Reader.WaitToReadAsync())
                 {
-                    while (_entries.Reader.TryRead(out var entry)) await writer.WriteLineAsync(entry);
-                    await writer.FlushAsync();
-                    if (writer.BaseStream.Length < MaxFileBytes) continue;
-                    await writer.DisposeAsync();
-                    for (var index = 2; index >= 1; index--)
+                    while (_entries.Reader.TryRead(out var entry))
                     {
-                        var from = index == 1 ? FilePath : FilePath + ".1";
-                        var to = FilePath + "." + index;
-                        if (File.Exists(from)) File.Move(from, to, overwrite: true);
+                        var bytes = Encoding.UTF8.GetByteCount(entry) + Encoding.UTF8.GetByteCount(writer.NewLine);
+                        if (writtenBytes > 0 && writtenBytes + bytes > MaxFileBytes)
+                        {
+                            await writer.DisposeAsync();
+                            for (var index = 2; index >= 1; index--)
+                            {
+                                var from = index == 1 ? FilePath : FilePath + ".1";
+                                var to = FilePath + "." + index;
+                                if (File.Exists(from)) File.Move(from, to, overwrite: true);
+                            }
+                            writer = Open();
+                            writtenBytes = 0;
+                        }
+                        await writer.WriteLineAsync(entry);
+                        writtenBytes += bytes;
                     }
-                    writer = Open();
+                    await writer.FlushAsync();
                 }
             }
             finally { await writer.DisposeAsync(); }
