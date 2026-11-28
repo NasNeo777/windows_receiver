@@ -22,6 +22,16 @@ public class FrameGenerator : IDisposable
     private IComObject<IMFDXGIDeviceManager>? _dxgiManager;
     private readonly SharedFrameReader _sharedFrames = new();
 
+    // The lookup tables for the scaled conversion. They are rebuilt only when
+    // the source size changes, so a frame that has to be scaled does not pay
+    // for the arithmetic on every pixel.
+    private int[]? _scaleSourceX;
+    private int[]? _scaleSourceY;
+    private int _scaleSourceWidth;
+    private int _scaleSourceHeight;
+    private int _scaleTargetWidth;
+    private int _scaleTargetHeight;
+
     public bool HasD3DManager => _texture != null;
     public ulong FrameCount => _frameCount;
 
@@ -419,6 +429,11 @@ public class FrameGenerator : IDisposable
     /// the output have the same size this is a straight vectorized conversion,
     /// otherwise the frame is scaled to fill the output and the overflow is
     /// cropped, so the picture never gets black borders.
+    ///
+    /// The scaled path looks the source pixel of every target pixel up in a
+    /// table that is built once per size change. Calculating the position on
+    /// the fly would cost a division and a clamp per pixel, and at 4K that
+    /// is what made the picture stutter.
     /// </summary>
     private unsafe void WriteBgra(
         nint target,
@@ -439,23 +454,20 @@ public class FrameGenerator : IDisposable
             return;
         }
 
+        var tables = EnsureScaleTables(sourceWidth, sourceHeight, targetWidth, targetHeight);
+        if (tables is null) return;
+        var sourceX = tables.Value.X;
+        var sourceY = tables.Value.Y;
+
         fixed (byte* sourcePtr = source)
         {
-            var scale = Math.Max((double)targetWidth / sourceWidth, (double)targetHeight / sourceHeight);
-            var drawWidth = Math.Max(1, (int)Math.Ceiling(sourceWidth * scale));
-            var drawHeight = Math.Max(1, (int)Math.Ceiling(sourceHeight * scale));
-            var offsetX = (targetWidth - drawWidth) / 2;
-            var offsetY = (targetHeight - drawHeight) / 2;
-
             for (var y = 0; y < targetHeight; y++)
             {
-                var sourceY = Math.Clamp((int)((y - offsetY) * sourceHeight / (double)drawHeight), 0, sourceHeight - 1);
-                var sourceRow = sourcePtr + (long)sourceY * sourceStride;
+                var sourceRow = sourcePtr + (long)sourceY[y] * sourceStride;
                 var targetRow = targetPtr + (long)y * targetWidth * 4;
                 for (var x = 0; x < targetWidth; x++)
                 {
-                    var sourceX = Math.Clamp((int)((x - offsetX) * sourceWidth / (double)drawWidth), 0, sourceWidth - 1);
-                    var sourceIndex = sourceRow + sourceX * 3;
+                    var sourceIndex = sourceRow + sourceX[x] * 3;
                     var targetIndex = targetRow + x * 4;
                     targetIndex[0] = sourceIndex[0];
                     targetIndex[1] = sourceIndex[1];
@@ -464,6 +476,52 @@ public class FrameGenerator : IDisposable
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Builds the tables that map every target position to its source pixel.
+    ///
+    /// The table is only rebuilt when the sizes change, so the cost is paid
+    /// once instead of on every frame. The source picture is scaled to fill
+    /// the output and the overflow is cropped, so the picture never gets
+    /// black borders.
+    /// </summary>
+    private (int[] X, int[] Y)? EnsureScaleTables(int sourceWidth, int sourceHeight, int targetWidth, int targetHeight)
+    {
+        if (_scaleSourceX is not null && _scaleSourceY is not null &&
+            _scaleSourceWidth == sourceWidth && _scaleSourceHeight == sourceHeight &&
+            _scaleTargetWidth == targetWidth && _scaleTargetHeight == targetHeight)
+        {
+            return (_scaleSourceX, _scaleSourceY);
+        }
+
+        var scale = Math.Max((double)targetWidth / sourceWidth, (double)targetHeight / sourceHeight);
+        var drawWidth = Math.Max(1, (int)Math.Ceiling(sourceWidth * scale));
+        var drawHeight = Math.Max(1, (int)Math.Ceiling(sourceHeight * scale));
+        var offsetX = (targetWidth - drawWidth) / 2;
+        var offsetY = (targetHeight - drawHeight) / 2;
+
+        var xTable = new int[targetWidth];
+        for (var x = 0; x < targetWidth; x++)
+        {
+            var position = (x - offsetX) * sourceWidth / (double)drawWidth;
+            xTable[x] = Math.Clamp((int)position, 0, sourceWidth - 1);
+        }
+
+        var yTable = new int[targetHeight];
+        for (var y = 0; y < targetHeight; y++)
+        {
+            var position = (y - offsetY) * sourceHeight / (double)drawHeight;
+            yTable[y] = Math.Clamp((int)position, 0, sourceHeight - 1);
+        }
+
+        _scaleSourceX = xTable;
+        _scaleSourceY = yTable;
+        _scaleSourceWidth = sourceWidth;
+        _scaleSourceHeight = sourceHeight;
+        _scaleTargetWidth = targetWidth;
+        _scaleTargetHeight = targetHeight;
+        return (xTable, yTable);
     }
 
     protected virtual void Dispose(bool disposing)

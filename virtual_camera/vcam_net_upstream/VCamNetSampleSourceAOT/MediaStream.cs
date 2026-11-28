@@ -22,6 +22,14 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
     internal int OutputWidth { get; private set; } = NUM_IMAGE_COLS;
     internal int OutputHeight { get; private set; } = NUM_IMAGE_ROWS;
 
+    /// <summary>
+    /// True when the output size came from the live frame the receiver
+    /// publishes. The size is then fixed to what the phone really sends, and
+    /// a consumer that asks for a different size is told so instead of
+    /// getting a picture that has to be scaled on every frame.
+    /// </summary>
+    internal bool OutputSizeIsLive { get; private set; }
+
     private readonly SharedFrameReader _sharedFrames = new();
 
     public MediaStream(MediaSource source, uint index)
@@ -34,9 +42,11 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
 
             // The output size has to match the frame the receiver publishes,
             // otherwise Media Foundation negotiates a resolution the real frame
-            // does not match and the picture ends up letterboxed with black
-            // borders. The live frame wins; the configured size is only the
-            // fallback for the moment before the phone starts streaming.
+            // does not match and the picture has to be scaled on every frame,
+            // which is slow and makes the picture stutter.
+            //
+            // The live frame wins. The configured size is only the fallback
+            // for the moment before the phone starts streaming.
             var (configuredWidth, configuredHeight) = CameraOutputConfig.Read();
             if (configuredWidth > 0 && configuredHeight > 0)
             {
@@ -50,6 +60,7 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                 OutputWidth = frameWidth;
                 OutputHeight = frameHeight;
             }
+            OutputSizeIsLive = true;
 
             _attributes.Set(Constants.MF_DEVICESTREAM_STREAM_CATEGORY, Constants.PINNAME_VIDEO_CAPTURE);
             _attributes.Set(Constants.MF_DEVICESTREAM_STREAM_ID, index);
@@ -131,6 +142,30 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
         {
             type.GetGUID(Constants.MF_MT_SUBTYPE, out _format).ThrowOnError();
             ComHosting.Trace("Format: " + _format.GetName());
+        }
+
+        // The size the consumer agreed on is the one the sample buffers were
+        // allocated with, so it is the size the frames have to be written in.
+        // When the phone changed the capture size, the consumer still holds
+        // the old media type. Writing the new size into the old buffers
+        // would cut the picture short, and scaling the frame into the old
+        // size on every frame is what made the picture stutter.
+        //
+        // The stream is started anyway, but the frames are written in the
+        // size the consumer asked for, and the mismatch is logged, so the
+        // user can see that the grabber has to be reopened.
+        if (type != null && type.GetSize(Constants.MF_MT_FRAME_SIZE, out var width, out var height).IsSuccess)
+        {
+            if (width != (uint)OutputWidth || height != (uint)OutputHeight)
+            {
+                ComHosting.Trace(
+                    $"Requested size {width}x{height} does not match the published frame " +
+                    $"{OutputWidth}x{OutputHeight}. The capture handle has to be reopened.");
+                _generator.EnsureRenderTarget(width, height).ThrowOnError();
+                OutputWidth = (int)width;
+                OutputHeight = (int)height;
+                OutputSizeIsLive = false;
+            }
         }
 
         // at this point, set D3D manager may have not been called
