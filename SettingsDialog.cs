@@ -11,6 +11,7 @@ public sealed class SettingsDialog : Window
     private readonly TextBox _directoryBox = new() { Margin = new Thickness(0, 6, 0, 0) };
     private readonly TextBox _saveHotkeyBox = new() { Margin = new Thickness(0, 6, 0, 0) };
     private readonly TextBox _orientationHotkeyBox = new() { Margin = new Thickness(0, 6, 0, 0) };
+    private readonly CheckBox _allowMultiple = new() { Content = "允许多开", Margin = new Thickness(0, 16, 0, 0), MinHeight = 28 };
 
     public SettingsDialog(AppSettings settings)
     {
@@ -28,6 +29,7 @@ public sealed class SettingsDialog : Window
         _directoryBox.Text = settings.CaptureDirectory;
         _saveHotkeyBox.Text = settings.SaveHotkey;
         _orientationHotkeyBox.Text = settings.ToggleOrientationHotkey;
+        _allowMultiple.IsChecked = settings.AllowMultipleInstances;
 
         var root = new StackPanel { Margin = new Thickness(20, 18, 20, 18) };
         root.Children.Add(Header("保存目录"));
@@ -57,6 +59,14 @@ public sealed class SettingsDialog : Window
             Margin = new Thickness(0, 12, 0, 0),
         };
         root.Children.Add(hint);
+        root.Children.Add(_allowMultiple);
+        root.Children.Add(new TextBlock
+        {
+            Text = "关闭时，重复启动会显示已有窗口。开启后可打开多个预览窗口；HALCON 和全局快捷键由首个实例提供。下次启动生效。",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0),
+            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(173, 183, 195)),
+            FontSize = 12,
+        });
 
         var buttons = new StackPanel
         {
@@ -116,7 +126,7 @@ public sealed class SettingsDialog : Window
             return;
         }
 
-        Result = new AppSettings(directory, _saveHotkeyBox.Text.Trim(), _orientationHotkeyBox.Text.Trim());
+        Result = new AppSettings(directory, _saveHotkeyBox.Text.Trim(), _orientationHotkeyBox.Text.Trim(), _allowMultiple.IsChecked == true);
         DialogResult = true;
     }
 }

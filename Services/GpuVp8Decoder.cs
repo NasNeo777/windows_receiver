@@ -52,7 +52,7 @@ internal sealed class GpuVp8Decoder : IAsyncDisposable
         };
         foreach (var argument in new[] { "-hide_banner", "-loglevel", "error", "-nostdin", "-probesize", "32", "-analyzeduration", "1", "-fpsprobesize", "0", "-flags", "low_delay",
             "-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-c:v", "vp8_cuvid", "-surfaces", "8", "-f", "ivf", "-i", "pipe:0",
-            "-an", "-sn", "-vf", "hwdownload,format=nv12", "-fps_mode", "passthrough", "-threads", "2", "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1" })
+            "-an", "-sn", "-vf", "hwdownload,format=nv12,setparams=colorspace=smpte170m:color_primaries=bt709:color_trc=bt709:range=limited", "-fps_mode", "passthrough", "-threads", "2", "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1" })
             start.ArgumentList.Add(argument);
         _process = Process.Start(start) ?? throw new InvalidOperationException("无法启动 FFmpeg GPU 解码器。");
         _errors = Task.Run(async () =>

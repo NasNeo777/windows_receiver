@@ -9,7 +9,8 @@ namespace Ant.MobileCamera.Receiver.Services;
 public sealed record AppSettings(
     string CaptureDirectory,
     string SaveHotkey,
-    string ToggleOrientationHotkey);
+    string ToggleOrientationHotkey,
+    bool AllowMultipleInstances = false);
 
 /// <summary>
 /// Stores the user settings and saves the received frame at its real capture
@@ -51,7 +52,8 @@ public sealed class CaptureSaveService
             return new AppSettings(
                 string.IsNullOrWhiteSpace(directory) ? defaults.CaptureDirectory : directory,
                 string.IsNullOrWhiteSpace(saveHotkey) ? defaults.SaveHotkey : saveHotkey,
-                string.IsNullOrWhiteSpace(orientationHotkey) ? defaults.ToggleOrientationHotkey : orientationHotkey);
+                string.IsNullOrWhiteSpace(orientationHotkey) ? defaults.ToggleOrientationHotkey : orientationHotkey,
+                root.TryGetProperty("allowMultipleInstances", out var multi) && multi.ValueKind == JsonValueKind.True);
         }
         catch
         {
@@ -70,6 +72,7 @@ public sealed class CaptureSaveService
                 captureDirectory = settings.CaptureDirectory,
                 saveHotkey = settings.SaveHotkey,
                 toggleOrientationHotkey = settings.ToggleOrientationHotkey,
+                allowMultipleInstances = settings.AllowMultipleInstances,
             }, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(_settingsPath, json);
         }

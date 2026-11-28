@@ -39,7 +39,7 @@ public partial class MainWindow : Window
     private readonly DeviceDiscoveryService _discovery = new();
     private readonly ControlClient _control = new();
     private readonly WebRtcReceiverService _receiver = new();
-    private readonly SharedFrameWriter _sharedFrames = new();
+    private readonly SharedFrameWriter? _sharedFrames = App.IsPrimaryInstance ? new() : null;
     private readonly VirtualCameraService _virtualCamera = new();
     private readonly VirtualCameraInstallerService _virtualCameraInstaller = new();
     private readonly CaptureSaveService _captureSave = new();
@@ -94,6 +94,13 @@ public partial class MainWindow : Window
         UpdateVirtualCameraInstallState();
         ApplySettingsToUi();
         RegisterHotkeys();
+        if (!App.IsPrimaryInstance)
+        {
+            VirtualCameraStatus.Text = "预览实例";
+            VirtualCameraOutputText.Text = "HALCON 由首个实例发布";
+            InstallVirtualCameraButton.IsEnabled = UninstallVirtualCameraButton.IsEnabled = false;
+            return;
+        }
         if (!_virtualCameraInstaller.IsInstalled) return;
         try
         {
@@ -270,7 +277,7 @@ public partial class MainWindow : Window
         EmptyPreview.Visibility = Visibility.Visible;
         CaptureResolutionText.Text = "采集 —";
         PreviewResolutionText.Text = "预览 —";
-        _sharedFrames.Clear();
+        _sharedFrames?.Clear();
         ClearVirtualCameraNotice();
         UpdateConnectionState(false);
     }
@@ -470,6 +477,7 @@ public partial class MainWindow : Window
     private void RegisterHotkeys()
     {
         _hotkeys.UnregisterAll();
+        if (!App.IsPrimaryInstance) return;
         var settings = _captureSave.Load();
         try
         {
@@ -578,6 +586,7 @@ public partial class MainWindow : Window
     /// </summary>
     private Task ApplyCameraOutputSizeAsync(int width, int height)
     {
+        if (!App.IsPrimaryInstance) return Task.CompletedTask;
         if (width <= 0 || height <= 0) return Task.CompletedTask;
         var changed = _cameraOutputWidth != width || _cameraOutputHeight != height;
         _cameraOutputWidth = width;
@@ -669,7 +678,7 @@ public partial class MainWindow : Window
     private void Receiver_FrameReady(object? sender, VideoFrame frame)
     {
         var publishStart = System.Diagnostics.Stopwatch.GetTimestamp();
-        _sharedFrames.Publish(frame);
+        _sharedFrames?.Publish(frame);
         Volatile.Write(ref _publishMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(publishStart).TotalMilliseconds);
         Volatile.Write(ref _frameProcessingError, null);
         // The renderer consumes the pending frame, so a second copy is kept
@@ -984,7 +993,7 @@ public partial class MainWindow : Window
         await _receiver.DisposeAsync();
         await _control.DisposeAsync();
         await _discovery.DisposeAsync();
-        _sharedFrames.Dispose();
+        _sharedFrames?.Dispose();
         await Task.Run(_virtualCamera.Dispose);
         _hotkeys.Dispose();
     }
