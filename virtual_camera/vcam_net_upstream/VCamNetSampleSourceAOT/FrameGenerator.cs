@@ -208,14 +208,33 @@ public class FrameGenerator : IDisposable
                 else
                 {
                     using var sharedBuffer = sample.GetBufferByIndex(0);
+                    var needed = checked(_width * _height * 4);
+                    var written = false;
                     sharedBuffer.WithLock((scanline, length, _) =>
                     {
                         var capacity = (int)length;
-                        var needed = checked(_width * _height * 4);
-                        if (capacity < needed) return;
+                        if (capacity < needed)
+                        {
+                            // The consumer holds a buffer for the old size,
+                            // for example because the resolution changed
+                            // while the capture handle was still open. The
+                            // buffer cannot hold the picture, so it is filled
+                            // with a black frame instead of leaving it
+                            // uninitialized. The consumer would otherwise
+                            // read memory that was never written, which is
+                            // what makes the picture break up into noise.
+                            ClearBuffer(scanline, capacity);
+                            return;
+                        }
+
                         WriteBgra(scanline, capacity, sourcePixels, sourceWidth, sourceHeight, sourceStride);
+                        written = true;
                     });
-                    sharedBuffer.SetCurrentLength(checked((uint)(_width * _height * 4)));
+
+                    // The length is only claimed when the picture really was
+                    // written, so the consumer never gets a buffer that
+                    // still holds leftovers of an earlier frame.
+                    sharedBuffer.SetCurrentLength(written ? (uint)needed : 0);
                 }
 
                 _frameCount++;
