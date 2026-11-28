@@ -51,10 +51,54 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             protocolVersion = ProtocolConstants.Version,
             requestId = Guid.NewGuid().ToString("N")
         });
-        await _client!.SendAsync(
-            request,
-            new IPEndPoint(IPAddress.Broadcast, ProtocolConstants.DiscoveryPort),
-            cancellationToken);
+
+        // Limited broadcast alone is unreliable on Windows when VPN, VMware,
+        // Ethernet and Wi-Fi adapters coexist. Send to every active IPv4
+        // subnet's directed broadcast as well, so the packet leaves through
+        // the adapter that can actually reach the phone.
+        var broadcasts = GetBroadcastAddresses();
+        broadcasts.Add(IPAddress.Broadcast);
+        foreach (var address in broadcasts)
+        {
+            try
+            {
+                await _client!.SendAsync(
+                    request,
+                    new IPEndPoint(address, ProtocolConstants.DiscoveryPort),
+                    cancellationToken);
+            }
+            catch (SocketException)
+            {
+                // One unavailable adapter must not stop discovery on the rest.
+            }
+        }
+    }
+
+    private static HashSet<IPAddress> GetBroadcastAddresses()
+    {
+        var result = new HashSet<IPAddress>();
+        foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                adapter.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                continue;
+
+            foreach (var unicast in adapter.GetIPProperties().UnicastAddresses)
+            {
+                if (unicast.Address.AddressFamily != AddressFamily.InterNetwork ||
+                    unicast.IPv4Mask is null ||
+                    IPAddress.IsLoopback(unicast.Address))
+                    continue;
+
+                var addressBytes = unicast.Address.GetAddressBytes();
+                var maskBytes = unicast.IPv4Mask.GetAddressBytes();
+                var broadcastBytes = new byte[4];
+                for (var index = 0; index < broadcastBytes.Length; index++)
+                    broadcastBytes[index] = (byte)(addressBytes[index] | ~maskBytes[index]);
+                result.Add(new IPAddress(broadcastBytes));
+            }
+        }
+        return result;
     }
 
     private async Task ReceiveLoopAsync(CancellationToken cancellationToken)
