@@ -78,7 +78,7 @@ internal sealed class SharedFrameReader : IDisposable
     /// caller converts straight into the sample buffer, which avoids an
     /// intermediate copy of the whole picture on every frame.
     /// </summary>
-    public bool TryReadSource(
+    private bool TryReadSourceOnce(
         out byte[] source,
         out int width,
         out int height,
@@ -119,6 +119,41 @@ internal sealed class SharedFrameReader : IDisposable
             Close();
             return false;
         }
+    }
+
+    /// <summary>
+    /// Reads the frame the receiver publishes, and waits for the writer when
+    /// it happens to be in the middle of a frame.
+    ///
+    /// The writer marks the file as busy while it copies a frame in. Reading
+    /// it in that moment would give a half written picture, so the read is
+    /// retried a few times before it gives up. Giving up right away is what
+    /// made the camera show the test pattern while the phone was streaming.
+    /// </summary>
+    public bool TryReadSource(
+        out byte[] source,
+        out int width,
+        out int height,
+        out int stride)
+    {
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            if (TryReadSourceOnce(out source, out width, out height, out stride))
+            {
+                return true;
+            }
+
+            // The writer is busy or the frame was replaced while it was read.
+            // A short pause lets the writer finish, and the next attempt
+            // picks up the frame it wrote.
+            if (attempt < 3) Thread.Sleep(2);
+        }
+
+        source = [];
+        width = 0;
+        height = 0;
+        stride = 0;
+        return false;
     }
 
     private void Close()

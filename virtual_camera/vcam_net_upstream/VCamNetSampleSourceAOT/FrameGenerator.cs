@@ -265,26 +265,12 @@ public class FrameGenerator : IDisposable
             if (!hasSharedFrame && _renderTarget != null && _textFormat != null && _dwrite != null && _whiteBrush != null && _blockBrushes != null)
             {
                 _renderTarget.BeginDraw();
-                _renderTarget.Clear(new D3DCOLORVALUE(1, 0, 0, 1));
 
-                // draw some HSL blocks
-                var k = 0;
-                for (uint i = 0; i < _width / DIVISOR; i++)
-                {
-                    for (uint j = 0; j < _height / DIVISOR; j++)
-                    {
-                        var brush = _blockBrushes[k++];
-                        _renderTarget.FillRectangle(new D2D_RECT_F(i * DIVISOR, j * DIVISOR, (i + 1) * DIVISOR, (j + 1) * DIVISOR), brush);
-                    }
-                }
-
-                var radius = DIVISOR * 2;
-                const float padding = 1;
-                _renderTarget.DrawEllipse(new D2D1_ELLIPSE(new D2D_POINT_2F(radius + padding, radius + padding), radius, radius), _whiteBrush);
-                _renderTarget.DrawEllipse(new D2D1_ELLIPSE(new D2D_POINT_2F(radius + padding, _height - radius - padding), radius, radius), _whiteBrush);
-                _renderTarget.DrawEllipse(new D2D1_ELLIPSE(new D2D_POINT_2F(_width - radius - padding, radius + padding), radius, radius), _whiteBrush);
-                _renderTarget.DrawEllipse(new D2D1_ELLIPSE(new D2D_POINT_2F(_width - radius - padding, _height - radius - padding), radius, radius), _whiteBrush);
-                _renderTarget.DrawRectangle(new D2D_RECT_F(radius, radius, _width - radius, _height - radius), _whiteBrush);
+                // A dark background with a clear message. The colourful test
+                // pattern that was here before looked like a broken picture,
+                // while the message says right away that the camera is
+                // waiting for the phone.
+                _renderTarget.Clear(new D3DCOLORVALUE(0.06f, 0.07f, 0.08f, 1f));
 
                 // draw resolution at center
                 // note: we could optimize here and compute layout only once if text doesn't change (depending on the font, etc.)
@@ -323,7 +309,12 @@ public class FrameGenerator : IDisposable
                     _prevTime = time;
                 }
 
-                var text = $"Format: {fmt}\n.NET AOT Frame#: {_frameCount}\nFps: {_fps}\nResolution: {_width} x {_height}";
+                var text =
+                    $"Ant Mobile Camera\n\n" +
+                    $"Waiting for the phone\n\n" +
+                    $"Format: {fmt}\n" +
+                    $"Resolution: {_width} x {_height}\n" +
+                    $"Fps: {_fps}";
 
                 using var layout = _dwrite.CreateTextLayout(_textFormat, text, text.Length, _width, _height);
                 _renderTarget.DrawTextLayout(new D2D_POINT_2F(0, 0), layout, _whiteBrush);

@@ -13,7 +13,6 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
     private IComObject<IMFMediaEventQueue>? _queue;
     private IComObject<IMFStreamDescriptor>? _descriptor;
     private IComObject<IMFVideoSampleAllocatorEx>? _allocator;
-    private LiveSizeMediaTypeHandler? _mediaTypeHandler;
     private MF_STREAM_STATE _state;
     private Guid _format;
     private FrameGenerator _generator = new();
@@ -23,13 +22,10 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
     internal int OutputWidth { get; private set; } = NUM_IMAGE_COLS;
     internal int OutputHeight { get; private set; } = NUM_IMAGE_ROWS;
 
-    /// <summary>
-    /// True when the output size came from the live frame the receiver
-    /// publishes. The size is then fixed to what the phone really sends, and
-    /// a consumer that asks for a different size is told so instead of
-    /// getting a picture that has to be scaled on every frame.
-    /// </summary>
-    internal bool OutputSizeIsLive { get; private set; }
+    // The size the consumer was told about. It is compared with the size the
+    // receiver publishes, so a change is only reported once.
+    private int _publishedWidth;
+    private int _publishedHeight;
 
     private readonly SharedFrameReader _sharedFrames = new();
 
@@ -48,6 +44,8 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             var (outputWidth, outputHeight) = ResolveOutputSize();
             OutputWidth = outputWidth;
             OutputHeight = outputHeight;
+            _publishedWidth = outputWidth;
+            _publishedHeight = outputHeight;
 
             _attributes.Set(Constants.MF_DEVICESTREAM_STREAM_CATEGORY, Constants.PINNAME_VIDEO_CAPTURE);
             _attributes.Set(Constants.MF_DEVICESTREAM_STREAM_ID, index);
@@ -94,21 +92,10 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                 mediaTypes[1] = nv12Type.Object;
             }
 
-            // The default media type handler lets a consumer pick any size it
-            // likes. HALCON then opens the camera in 4K while the phone sends
-            // a much smaller picture, and every frame has to be scaled on the
-            // way out, which is slow and makes the picture stutter.
-            //
-            // The handler in use offers the size the phone really sends and
-            // nothing else, so the picture always comes in the published size.
-            var handler = new LiveSizeMediaTypeHandler(ResolveOutputSize);
-            DirectN.Extensions.Com.ComObject.WithComInstanceOfType<IMFMediaTypeHandler>(handler, unk =>
-            {
-                mediaTypes[0].SetMediaTypeHandler(unk);
-            }, createIfNeeded: true);
-            _mediaTypeHandler = handler;
-
             Functions.MFCreateStreamDescriptor(index, mediaTypes.Length(), mediaTypes, out var descriptor).ThrowOnError();
+            descriptor.GetMediaTypeHandler(out var obj).ThrowOnError();
+            using var handler = new ComObject<IMFMediaTypeHandler>(obj);
+            handler.Object.SetCurrentMediaType(mediaTypes[0]).ThrowOnError();
             _descriptor = new ComObject<IMFStreamDescriptor>(descriptor);
 
             mediaTypes.Dispose();
@@ -118,6 +105,79 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             ComHosting.Trace(e.ToString());
             throw;
         }
+    }
+
+    /// <summary>
+    /// Rebuilds the media types the consumer negotiates against, so they
+    /// offer the size the phone really sends.
+    ///
+    /// The consumer keeps the media type it picked when it opened the camera,
+    /// so a size change has to be pushed to it. The media type handler of the
+    /// stream holds the type that is offered, and it is replaced with one
+    /// that carries the new size.
+    /// </summary>
+    private void UpdateAdvertisedSize(int width, int height)
+    {
+        var descriptor = _descriptor;
+        if (descriptor == null) return;
+
+        try
+        {
+            Functions.MFCreateMediaType(out var rgbObj).ThrowOnError();
+            using var rgbType = new ComObject<IMFMediaType>(rgbObj);
+            rgbType.Set(Constants.MF_MT_MAJOR_TYPE, Constants.MFMediaType_Video);
+            rgbType.Set(Constants.MF_MT_SUBTYPE, Constants.MFVideoFormat_RGB32);
+            rgbType.SetSize(Constants.MF_MT_FRAME_SIZE, (uint)width, (uint)height);
+            rgbType.Set(Constants.MF_MT_DEFAULT_STRIDE, (uint)width * 4u);
+            rgbType.Set(Constants.MF_MT_INTERLACE_MODE, (uint)MFVideoInterlaceMode.MFVideoInterlace_Progressive);
+            rgbType.Set(Constants.MF_MT_ALL_SAMPLES_INDEPENDENT, 1u);
+            rgbType.SetRatio(Constants.MF_MT_FRAME_RATE, 30, 1);
+            rgbType.Set(Constants.MF_MT_AVG_BITRATE, (uint)(width * 4 * height * 8 * 30));
+            rgbType.SetRatio(Constants.MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+
+            // The handler holds the type that is offered to the consumer.
+            // Replacing it makes the consumer pick up the new size when it
+            // renegotiates.
+            descriptor.Object.GetMediaTypeHandler(out var obj).ThrowOnError();
+            using var handler = new ComObject<IMFMediaTypeHandler>(obj);
+            handler.Object.SetCurrentMediaType(rgbType.Object).ThrowOnError();
+        }
+        catch (Exception error)
+        {
+            ComHosting.Trace("Could not update the advertised size: " + error);
+        }
+    }
+
+    /// <summary>
+    /// Tells the consumer that the size of the picture changed.
+    ///
+    /// The consumer holds the media type it negotiated when it opened the
+    /// camera. When the phone changes the capture size, that media type is
+    /// outdated, and the picture would have to be scaled into the old size on
+    /// every frame. Sending the format change event makes the consumer
+    /// renegotiate, so it picks up the size the phone really sends.
+    /// </summary>
+    private void NotifyFormatChangedIfNeeded(IComObject<IMFMediaEventQueue> queue)
+    {
+        var (frameWidth, frameHeight) = _sharedFrames.CurrentFrameSize();
+        if (frameWidth <= 0 || frameHeight <= 0) return;
+        if (frameWidth == _publishedWidth && frameHeight == _publishedHeight) return;
+
+        _publishedWidth = frameWidth;
+        _publishedHeight = frameHeight;
+
+        // The media type the consumer will renegotiate against has to offer
+        // the new size, otherwise the consumer picks the old one again.
+        UpdateAdvertisedSize(frameWidth, frameHeight);
+
+        ComHosting.Trace(
+            $"The published frame changed to {frameWidth}x{frameHeight}. " +
+            "The consumer is told to renegotiate.");
+        queue.Object.QueueEventParamVar(
+            (uint)MF_EVENT_TYPE.MEStreamFormatChanged,
+            Guid.Empty,
+            Constants.S_OK,
+            0);
     }
 
     /// <summary>
@@ -456,6 +516,13 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                 sample.SetSampleTime(Functions.MFGetSystemTime()).ThrowOnError();
                 sample.SetSampleDuration(333333).ThrowOnError();
 
+                // The phone can change the capture size while the consumer
+                // holds the camera open. The consumer keeps the media type it
+                // negotiated, so it keeps the old size. Telling it that the
+                // format changed makes it renegotiate and pick up the size
+                // the phone really sends.
+                NotifyFormatChangedIfNeeded(queue);
+
                 using var outputSample = _generator.Generate(inputSample, _format);
                 if (token != 0)
                 {
@@ -467,10 +534,16 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                     queue.Object.QueueEventParamUnk((uint)MF_EVENT_TYPE.MEMediaSample, Guid.Empty, Constants.S_OK, unk).ThrowOnError();
                 });
 
-                // we must do this sometimes, otherwise the allocator gets full too early
-                if (_generator.FrameCount % (NUM_ALLOCATOR_SAMPLES / 2) == 0)
+                // The allocator hands out a fixed number of samples and holds
+                // on to them, so the memory would pile up over a long run.
+                // A full collection every few frames froze the picture for a
+                // moment, because it stops every thread while it runs. The
+                // collection is left to the runtime instead, and only the
+                // allocation of the samples is nudged when the count gets
+                // high.
+                if (_generator.FrameCount % (NUM_ALLOCATOR_SAMPLES * 20) == 0)
                 {
-                    GC.Collect();
+                    GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
                 }
                 return Constants.S_OK;
             }
