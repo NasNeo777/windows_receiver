@@ -9,6 +9,10 @@ namespace Ant.MobileCamera.Receiver.Services;
 
 public sealed class DeviceDiscoveryService : IAsyncDisposable
 {
+    // Windows reports an ICMP "port unreachable" received by an unconnected
+    // UDP socket as WSAECONNRESET. Discovery broadcasts can legitimately hit
+    // adapters/subnets with no listener, so that signal must not kill receive.
+    private const int SioUdpConnReset = -1744830452;
     private readonly CancellationTokenSource _stopping = new();
     private UdpClient? _client;
     private Task? _runTask;
@@ -19,6 +23,21 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     {
         if (_runTask is not null) return;
         _client = new UdpClient(new IPEndPoint(IPAddress.Any, 0)) { EnableBroadcast = true };
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                _client.Client.IOControl(
+                    (IOControlCode)SioUdpConnReset,
+                    [0, 0, 0, 0],
+                    new byte[4]);
+            }
+            catch (SocketException)
+            {
+                // The receive loop below also handles ConnectionReset, so an
+                // unsupported IOControl call does not make discovery unusable.
+            }
+        }
         _runTask = RunAsync(_stopping.Token);
     }
 
@@ -107,8 +126,18 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                var datagram = await _client!.ReceiveAsync(cancellationToken);
-                TryPublish(datagram);
+                try
+                {
+                    var datagram = await _client!.ReceiveAsync(cancellationToken);
+                    TryPublish(datagram);
+                }
+                catch (SocketException error) when (
+                    OperatingSystem.IsWindows() &&
+                    error.SocketErrorCode == SocketError.ConnectionReset)
+                {
+                    // A different broadcast target rejected UDP. Keep waiting
+                    // for valid phone replies on the same socket.
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
