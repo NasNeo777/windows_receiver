@@ -3,7 +3,7 @@
 #include <cstdint>
 
 // ABI v1. All integer values are little-endian. Pixel bytes immediately follow
-// the header in %ProgramData%\\Ant Mobile Camera\\frame-v1.bin.
+// the header in %ProgramData%\\Ant Mobile Camera\\frame-v2.bin.
 // The writer increments sequence to an odd number before writing and to an even
 // number after completing the frame. Readers retry if sequence changes.
 #pragma pack(push, 8)

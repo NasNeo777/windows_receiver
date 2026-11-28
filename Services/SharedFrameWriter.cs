@@ -13,7 +13,9 @@ public sealed class SharedFrameWriter : IDisposable
     public static readonly string FrameFilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "Ant Mobile Camera",
-        "frame-v1.bin");
+        // New storage generation avoids extending an old file while a camera
+        // host still has its smaller memory mapping open. Header ABI is v1.
+        "frame-v2.bin");
     private const uint Magic = 0x46544E41; // "ANTF" in little-endian
     private const ushort Version = 1;
     private const ushort HeaderSize = 48;

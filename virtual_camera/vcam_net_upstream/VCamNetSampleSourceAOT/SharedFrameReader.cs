@@ -13,7 +13,7 @@ internal sealed class SharedFrameReader : IDisposable
     private static readonly string FrameFilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "Ant Mobile Camera",
-        "frame-v1.bin");
+        "frame-v2.bin");
 
     private FileStream? _stream;
     private MemoryMappedFile? _mapping;
