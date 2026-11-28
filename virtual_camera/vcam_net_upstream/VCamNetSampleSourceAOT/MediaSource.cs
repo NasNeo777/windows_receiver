@@ -1,4 +1,4 @@
-﻿namespace VCamNetSampleSourceAOT;
+namespace VCamNetSampleSourceAOT;
 
 [GeneratedComClass]
 public partial class MediaSource :
@@ -206,28 +206,19 @@ public partial class MediaSource :
 
     public HRESULT GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS flags, out IMFMediaEvent evt)
     {
-        ComHosting.Trace($"flags:{flags}");
-        try
+        // GetEvent may block until another thread queues an event. Keep a
+        // private COM reference, then release the producer lock before waiting.
+        IComObject<IMFMediaEventQueue>? lease;
+        lock (_lock)
         {
-            lock (_lock)
-            {
-                var queue = _queue;
-                if (queue == null)
-                {
-                    evt = null!;
-                    ComHosting.Trace($"MF_E_SHUTDOWN");
-                    return Constants.MF_E_SHUTDOWN;
-                }
-
-                var hr = queue.Object.GetEvent((uint)flags, out evt);
-                ComHosting.Trace($" => {hr}");
-                return hr;
-            }
+            if (_queue == null) { evt = null!; return Constants.MF_E_SHUTDOWN; }
+            lease = DirectN.Extensions.Com.ComObject.FromPointer<IMFMediaEventQueue>(
+                DirectN.Extensions.Com.ComObject.GetOrCreateComInstance(_queue));
         }
-        catch (Exception e)
+        using (lease)
         {
-            ComHosting.Trace(e.ToString());
-            throw;
+            if (lease == null) { evt = null!; return Constants.MF_E_SHUTDOWN; }
+            return lease.Object.GetEvent((uint)flags, out evt);
         }
     }
 
@@ -420,7 +411,7 @@ public partial class MediaSource :
                 for (var i = 0; i < count; i++)
                 {
                     presentationDescriptor.GetStreamDescriptorByIndex((uint)i, out var selected, out var obj).ThrowOnError();
-                    var descriptor = new ComObject<IMFStreamDescriptor>(obj, false);
+                    using var descriptor = new ComObject<IMFStreamDescriptor>(obj);
                     descriptor.Object.GetStreamIdentifier(out var id).ThrowOnError();
 
                     var index = GetStreamIndexById(id);
@@ -428,7 +419,7 @@ public partial class MediaSource :
                         return Constants.E_INVALIDARG;
 
                     ps.Object.GetStreamDescriptorByIndex((uint)index, out var thisSelected, out var obj2).ThrowOnError();
-                    var thisDescriptor = new ComObject<IMFStreamDescriptor>(obj2, false);
+                    using var thisDescriptor = new ComObject<IMFStreamDescriptor>(obj2);
                     _streams[i].GetStreamState(out var state).ThrowOnError();
 
                     if (thisSelected && state == MF_STREAM_STATE.MF_STREAM_STATE_STOPPED)
@@ -466,7 +457,7 @@ public partial class MediaSource :
 
                 using var pv = new PropVariant(time);
                 var detached = pv.Detached;
-                queue.Object.QueueEventParamVar((uint)MF_EVENT_TYPE.MESourceStopped, Guid.Empty, Constants.S_OK, (nint)(&detached)).ThrowOnError();
+                queue.Object.QueueEventParamVar((uint)MF_EVENT_TYPE.MESourceStarted, Guid.Empty, Constants.S_OK, (nint)(&detached)).ThrowOnError();
                 return Constants.S_OK;
             }
         }

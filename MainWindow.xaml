@@ -273,8 +273,14 @@
 
           <Grid Grid.Row="2" Grid.ColumnSpan="5" Margin="2,13,2,0">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-            <TextBlock x:Name="OperationStatus" Text="未连接" Foreground="{StaticResource Muted}"
-                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <StackPanel Margin="0,0,10,0">
+              <TextBlock x:Name="OperationStatus" Text="未连接" Foreground="{StaticResource Muted}"
+                         TextTrimming="CharacterEllipsis" />
+              <TextBlock x:Name="DiagnosticsStatus" Text="诊断：等待首帧" Foreground="#CBD5E1"
+                         FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0" />
+              <TextBlock Text="视频解码：CPU VP8 · 预览：WPF · 共享帧：BGR24" Foreground="{StaticResource Muted}"
+                         FontSize="10" Margin="0,3,0,0" />
+            </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
               <TextBlock Text="预览缩放" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0" />
               <Button Content="−" Tag="out" Click="AdjustZoom_Click" Style="{StaticResource RoundButton}" ToolTip="缩小预览" />

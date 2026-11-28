@@ -14,6 +14,9 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     private Vp8NetVideoEncoderEndPoint? _videoEndPoint;
     private Channel<VideoFrame>? _frames;
     private Task? _frameConsumer;
+    private long _decodedFrames;
+    public long DecodedFrames => Interlocked.Read(ref _decodedFrames);
+    public event EventHandler<Exception>? FrameProcessingFailed;
 
     public event EventHandler<VideoFrame>? FrameReady;
     public event EventHandler<RTCPeerConnectionState>? ConnectionStateChanged;
@@ -32,7 +35,10 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         _frameConsumer = Task.Run(async () =>
         {
             await foreach (var frame in frames.Reader.ReadAllAsync())
-                FrameReady?.Invoke(this, frame);
+            {
+                try { FrameReady?.Invoke(this, frame); }
+                catch (Exception error) { FrameProcessingFailed?.Invoke(this, error); }
+            }
         });
 
         var peer = new RTCPeerConnection(null);
@@ -79,6 +85,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         VideoPixelFormatsEnum pixelFormat)
     {
         if (pixelFormat != VideoPixelFormatsEnum.Bgr || width == 0 || height == 0) return;
+        Interlocked.Increment(ref _decodedFrames);
         // The decoder owns sample. Copy before returning, then let an independent
         // consumer publish/display only the latest decoded frame. Never queue
         // compressed VP8 frames this way: those have inter-frame dependencies.

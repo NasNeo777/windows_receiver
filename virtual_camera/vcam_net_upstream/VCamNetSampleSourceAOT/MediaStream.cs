@@ -1,4 +1,4 @@
-﻿namespace VCamNetSampleSourceAOT;
+namespace VCamNetSampleSourceAOT;
 
 [GeneratedComClass]
 public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStream, IMFMediaEventGenerator, IKsControl, IDisposable
@@ -16,6 +16,7 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
     private MF_STREAM_STATE _state;
     private Guid _format;
     private FrameGenerator _generator = new();
+    private long _requestCount;
 
     // The receiver publishes the phone capture size here. The virtual camera
     // exposes the same resolution so HALCON receives the real frame size.
@@ -383,28 +384,19 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
 
     public HRESULT GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS flags, out IMFMediaEvent evt)
     {
-        ComHosting.Trace($"flags:{flags}");
-        try
+        // GetEvent may block until another thread queues an event. Keep a
+        // private COM reference, then release the producer lock before waiting.
+        IComObject<IMFMediaEventQueue>? lease;
+        lock (_lock)
         {
-            lock (_lock)
-            {
-                var queue = _queue;
-                if (queue == null)
-                {
-                    evt = null!;
-                    ComHosting.Trace($"MF_E_SHUTDOWN");
-                    return Constants.MF_E_SHUTDOWN;
-                }
-
-                var hr = queue.Object.GetEvent((uint)flags, out evt);
-                ComHosting.Trace($" => {hr}");
-                return hr;
-            }
+            if (_queue == null) { evt = null!; return Constants.MF_E_SHUTDOWN; }
+            lease = DirectN.Extensions.Com.ComObject.FromPointer<IMFMediaEventQueue>(
+                DirectN.Extensions.Com.ComObject.GetOrCreateComInstance(_queue));
         }
-        catch (Exception e)
+        using (lease)
         {
-            ComHosting.Trace(e.ToString());
-            throw;
+            if (lease == null) { evt = null!; return Constants.MF_E_SHUTDOWN; }
+            return lease.Object.GetEvent((uint)flags, out evt);
         }
     }
 
@@ -510,6 +502,10 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
 
     public HRESULT RequestSample(nint token)
     {
+        var request = Interlocked.Increment(ref _requestCount);
+        var stage = "enter";
+        var trace = request <= 32 || request % 300 == 0;
+        if (trace) CaptureDiagnostics.Write($"request={request} stage={stage} frames={_generator.FrameCount}");
         //ComHosting.Trace($"token:{token}");
         try
         {
@@ -520,6 +516,8 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                 if (allocator == null || queue == null)
                     return Constants.MF_E_SHUTDOWN;
 
+                stage = "allocate";
+                if (trace) CaptureDiagnostics.Write($"request={request} stage={stage}");
                 allocator.Object.AllocateSample(out var sample).ThrowOnError();
 
                 using var inputSample = new ComObject<IMFSample>(sample);
@@ -533,17 +531,21 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                 // the phone really sends.
                 NotifyFormatChangedIfNeeded(queue);
 
+                stage = "generate";
+                if (trace) CaptureDiagnostics.Write($"request={request} stage={stage}");
                 using var outputSample = _generator.Generate(inputSample, _format);
                 if (token != 0)
                 {
                     outputSample.Object.SetUnknown(Constants.MFSampleExtension_Token, token).ThrowOnError();
                 }
 
+                stage = "queue";
                 DirectN.Extensions.Com.ComObject.WithComInstance(outputSample, unk =>
                 {
                     queue.Object.QueueEventParamUnk((uint)MF_EVENT_TYPE.MEMediaSample, Guid.Empty, Constants.S_OK, unk).ThrowOnError();
                 });
 
+                if (trace) CaptureDiagnostics.Write($"request={request} stage=done");
                 // Sample ownership is handled by the COM wrappers and queue.
                 // Forced collections here pause other work in the camera host.
                 return Constants.S_OK;
@@ -551,6 +553,7 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
         }
         catch (Exception e)
         {
+            CaptureDiagnostics.Write($"request={request} stage={stage} error={e}");
             ComHosting.Trace(e.ToString());
             throw;
         }

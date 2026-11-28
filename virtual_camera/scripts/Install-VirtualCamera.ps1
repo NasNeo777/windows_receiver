@@ -25,14 +25,19 @@ if (-not (Test-Path -LiteralPath $sourceDll)) { throw "Virtual camera DLL not fo
 
 $installRoot = Join-Path $env:ProgramFiles 'Ant Mobile Camera\Virtual Camera'
 New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
-Copy-Item -Path (Join-Path $source '*') -Destination $installRoot -Recurse -Force
+# Never overwrite a DLL mapped by the Windows camera host. Register a fresh
+# version directory; existing sessions can finish using the previous binary.
+$version = (Get-FileHash -LiteralPath $sourceDll).Hash.Substring(0,16)
+$payloadRoot = Join-Path $installRoot ('versions\' + $version + '-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $payloadRoot -Force | Out-Null
+Copy-Item -Path (Join-Path $source '*') -Destination $payloadRoot -Recurse -Force
 
 $frameRoot = Join-Path $env:ProgramData 'Ant Mobile Camera'
 New-Item -ItemType Directory -Path $frameRoot -Force | Out-Null
 & icacls.exe $frameRoot /grant '*S-1-5-19:(OI)(CI)(RX)' '*S-1-5-32-545:(OI)(CI)(M)' /T /C | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Failed to configure shared-frame permissions: $LASTEXITCODE" }
 
-$installedDll = Join-Path $installRoot 'VCamNetSampleSourceAOT.dll'
+$installedDll = Join-Path $payloadRoot 'VCamNetSampleSourceAOT.dll'
 # regsvr32.exe is a GUI subsystem binary. Calling it with the call operator
 # does not wait for it and leaves $LASTEXITCODE unset, so its real exit code
 # is read with Start-Process instead.
@@ -45,6 +50,11 @@ if ($process.ExitCode -ne 0) { throw "regsvr32 failed: $($process.ExitCode)" }
 # DLL it cannot load.
 $clsidKey = 'HKLM:\SOFTWARE\Classes\CLSID\{570b1532-4fcb-472f-ae37-b5daf86abfd4}\InprocServer32'
 if (-not (Test-Path -LiteralPath $clsidKey)) { throw 'regsvr32 did not register the media source.' }
+$registeredDll = (Get-Item -LiteralPath $clsidKey).GetValue('')
+if ($registeredDll -ne $installedDll) { throw "Unexpected registered DLL: $registeredDll" }
+if ((Get-FileHash -LiteralPath $installedDll).Hash -ne (Get-FileHash -LiteralPath $sourceDll).Hash) {
+    throw 'Installed DLL hash mismatch.'
+}
 
 Write-Host 'Ant Mobile Camera virtual source installed.' -ForegroundColor Green
 } catch {

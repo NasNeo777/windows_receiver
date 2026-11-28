@@ -20,6 +20,14 @@ function Invoke-RegSvr32 {
 $clsidKey = 'HKLM:\SOFTWARE\Classes\CLSID\{570b1532-4fcb-472f-ae37-b5daf86abfd4}\InprocServer32'
 $installRoot = Join-Path $env:ProgramFiles 'Ant Mobile Camera\Virtual Camera'
 $installedDll = Join-Path $installRoot 'VCamNetSampleSourceAOT.dll'
+if (Test-Path -LiteralPath $clsidKey) {
+    $registeredDll = (Get-Item -LiteralPath $clsidKey).GetValue('')
+    $expectedPrefix = [IO.Path]::GetFullPath($installRoot).TrimEnd('\') + '\'
+    if (-not $registeredDll -or -not [IO.Path]::GetFullPath($registeredDll).StartsWith($expectedPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing unexpected registered DLL: $registeredDll"
+    }
+    $installedDll = $registeredDll
+}
 
 if (Test-Path -LiteralPath $installedDll) {
     # The media source can be hosted inside a running AntCamera.exe, which

@@ -15,6 +15,18 @@ namespace Ant.MobileCamera.Receiver;
 
 public partial class MainWindow : Window
 {
+    private TrayService? _tray;
+    private bool _exitRequested;
+    private bool _cleanupComplete;
+    private bool _isExiting;
+    private volatile bool _previewVisible = true;
+    private readonly DispatcherTimer _diagnosticsTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private long _renderedFrames;
+    private long _previousDecoded;
+    private long _previousRendered;
+    private long _previousSampleTime = System.Diagnostics.Stopwatch.GetTimestamp();
+    private double _publishMilliseconds;
+    private string? _frameProcessingError;
     private readonly DeviceDiscoveryService _discovery = new();
     private readonly ControlClient _control = new();
     private readonly WebRtcReceiverService _receiver = new();
@@ -40,6 +52,24 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _receiver.FrameProcessingFailed += (_, error) =>
+            Volatile.Write(ref _frameProcessingError, error.Message);
+        _diagnosticsTimer.Tick += (_, _) => UpdateDiagnostics();
+        _diagnosticsTimer.Start();
+        _tray = new TrayService(
+            () => Dispatcher.Invoke(() => { Show(); WindowState = WindowState.Normal; Activate(); }),
+            () => Dispatcher.Invoke(Hide),
+            () => Dispatcher.Invoke(() => { _exitRequested = true; Close(); }));
+        IsVisibleChanged += (_, _) =>
+        {
+            _previewVisible = IsVisible;
+            if (IsVisible && _lastFrame is not null)
+            {
+                Interlocked.Exchange(ref _latestFrame, _lastFrame);
+                if (Interlocked.Exchange(ref _renderScheduled, 1) == 0)
+                    Dispatcher.BeginInvoke(RenderLatestFrame, DispatcherPriority.Render);
+            }
+        };
         DataContext = this;
         _discovery.DeviceSeen += Discovery_DeviceSeen;
         _receiver.FrameReady += Receiver_FrameReady;
@@ -599,7 +629,10 @@ public partial class MainWindow : Window
 
     private void Receiver_FrameReady(object? sender, VideoFrame frame)
     {
+        var publishStart = System.Diagnostics.Stopwatch.GetTimestamp();
         _sharedFrames.Publish(frame);
+        Volatile.Write(ref _publishMilliseconds, System.Diagnostics.Stopwatch.GetElapsedTime(publishStart).TotalMilliseconds);
+        Volatile.Write(ref _frameProcessingError, null);
         // The renderer consumes the pending frame, so a second copy is kept
         // for saving. A save request can arrive between two frames, and it
         // has to find a frame to write.
@@ -611,7 +644,7 @@ public partial class MainWindow : Window
             _lastCaptureHeight = frame.Height;
             Dispatcher.BeginInvoke(() => ApplyCameraOutputSizeAsync(frame.Width, frame.Height));
         }
-        if (Interlocked.Exchange(ref _renderScheduled, 1) != 0) return;
+        if (!_previewVisible || Interlocked.Exchange(ref _renderScheduled, 1) != 0) return;
         Dispatcher.BeginInvoke(RenderLatestFrame, DispatcherPriority.Render);
     }
 
@@ -640,6 +673,7 @@ public partial class MainWindow : Window
                 frame.Stride,
                 0);
             EmptyPreview.Visibility = Visibility.Collapsed;
+            Interlocked.Increment(ref _renderedFrames);
             var previewSize = PreviewImage.ActualWidth > 0 && PreviewImage.ActualHeight > 0
                 ? $"{frame.Width}×{frame.Height}"
                 : $"{frame.Width}×{frame.Height}";
@@ -700,8 +734,45 @@ public partial class MainWindow : Window
     private static string FormatPayload(JsonElement payload) =>
         payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? "完成" : payload.GetRawText();
 
-    protected override async void OnClosed(EventArgs e)
+    protected override async void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
+        if (_cleanupComplete) { base.OnClosing(e); return; }
+        e.Cancel = true;
+        base.OnClosing(e);
+        if (!_exitRequested) { Hide(); return; }
+        if (_isExiting) return;
+        _isExiting = true;
+        try { await CleanupAsync(); }
+        catch (Exception error) { System.Diagnostics.Trace.TraceError(error.ToString()); }
+        finally
+        {
+            _tray?.Dispose();
+            _tray = null;
+            _cleanupComplete = true;
+            Close();
+        }
+    }
+
+    private void UpdateDiagnostics()
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var seconds = System.Diagnostics.Stopwatch.GetElapsedTime(_previousSampleTime, now).TotalSeconds;
+        var decoded = _receiver.DecodedFrames;
+        var rendered = Interlocked.Read(ref _renderedFrames);
+        var frame = Volatile.Read(ref _lastFrame);
+        var age = frame is null ? "无帧" : $"距最近发布帧 {(DateTimeOffset.UtcNow - frame.ReceivedAt).TotalSeconds:F1}s";
+        var preview = _previewVisible ? $"预览 {(rendered - _previousRendered) / Math.Max(seconds, 0.001):F1} fps" : "预览已暂停（后台）";
+        DiagnosticsStatus.Text = $"解码 {(decoded - _previousDecoded) / Math.Max(seconds, 0.001):F1} fps · {preview} · {age} · 发布 {Volatile.Read(ref _publishMilliseconds):F1}ms";
+        var error = Volatile.Read(ref _frameProcessingError);
+        if (error is not null) DiagnosticsStatus.Text += $"\n帧处理失败：{error}";
+        _previousDecoded = decoded;
+        _previousRendered = rendered;
+        _previousSampleTime = now;
+    }
+
+    private async Task CleanupAsync()
+    {
+        _diagnosticsTimer.Stop();
         _discovery.DeviceSeen -= Discovery_DeviceSeen;
         _receiver.FrameReady -= Receiver_FrameReady;
         _control.EventReceived -= ControlClient_EventReceived;
@@ -709,9 +780,8 @@ public partial class MainWindow : Window
         await _control.DisposeAsync();
         await _discovery.DisposeAsync();
         _sharedFrames.Dispose();
-        _virtualCamera.Dispose();
+        await Task.Run(_virtualCamera.Dispose);
         _hotkeys.Dispose();
-        base.OnClosed(e);
     }
 }
 
