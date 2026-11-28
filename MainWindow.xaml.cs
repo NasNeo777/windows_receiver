@@ -17,6 +17,7 @@ public partial class MainWindow : Window
     private readonly DeviceDiscoveryService _discovery = new();
     private readonly ControlClient _control = new();
     private readonly WebRtcReceiverService _receiver = new();
+    private readonly SharedFrameWriter _sharedFrames = new();
     private readonly Dictionary<string, DiscoveredDevice> _byId = [];
     private VideoFrame? _latestFrame;
     private WriteableBitmap? _previewBitmap;
@@ -115,6 +116,12 @@ public partial class MainWindow : Window
         });
     }
 
+    private void AdjustZoom_Click(object sender, RoutedEventArgs e)
+    {
+        var delta = (sender as Button)?.Tag as string == "out" ? -0.25 : 0.25;
+        ZoomSlider.Value = Math.Clamp(ZoomSlider.Value + delta, ZoomSlider.Minimum, ZoomSlider.Maximum);
+    }
+
     private async Task StartVideoAsync()
     {
         var offer = await _receiver.CreateOfferAsync();
@@ -130,6 +137,7 @@ public partial class MainWindow : Window
 
     private void Receiver_FrameReady(object? sender, VideoFrame frame)
     {
+        _sharedFrames.Publish(frame);
         Interlocked.Exchange(ref _latestFrame, frame);
         if (Interlocked.Exchange(ref _renderScheduled, 1) != 0) return;
         Dispatcher.BeginInvoke(RenderLatestFrame, DispatcherPriority.Render);
@@ -218,6 +226,7 @@ public partial class MainWindow : Window
         await _receiver.DisposeAsync();
         await _control.DisposeAsync();
         await _discovery.DisposeAsync();
+        _sharedFrames.Dispose();
         base.OnClosed(e);
     }
 }
