@@ -576,29 +576,33 @@ public partial class MainWindow : Window
     /// <summary>
     /// Keeps the virtual camera output size equal to the real capture size.
     ///
-    /// Media Foundation creates a fresh media source every time the device is
-    /// opened, and the new source reads this size. A grabber that is already
-    /// open keeps the media type it was opened with, so a running HALCON
-    /// grabber does not see the new size until it is reopened. The change is
-    /// reported to the user, because reopening the grabber is the only way to
-    /// apply it.
-    ///
-    /// The virtual camera session is deliberately not restarted here. Restarting
-    /// it makes the device disappear from the enumeration, which breaks a
-    /// grabber that is currently open, and it does not renegotiate anything
-    /// for a grabber that already exists.
+    /// Windows Frame Server can retain one media-source instance across client
+    /// handles. Merely writing the new size and reopening HALCON can therefore
+    /// keep the first advertised resolution forever. Recreate the session after
+    /// writing the size so the next handle must negotiate the real frame size.
+    /// An already-open grabber is interrupted by this and still has to reopen.
     /// </summary>
-    private Task ApplyCameraOutputSizeAsync(int width, int height)
+    private async Task ApplyCameraOutputSizeAsync(int width, int height)
     {
-        if (!App.IsPrimaryInstance) return Task.CompletedTask;
-        if (width <= 0 || height <= 0) return Task.CompletedTask;
+        if (!App.IsPrimaryInstance || width <= 0 || height <= 0) return;
         var changed = _cameraOutputWidth != width || _cameraOutputHeight != height;
         _cameraOutputWidth = width;
         _cameraOutputHeight = height;
         _cameraOutputConfig.Write(width, height);
         UpdateVirtualCameraOutputText();
-        if (changed) ShowVirtualCameraNotice(width, height);
-        return Task.CompletedTask;
+        if (!changed) return;
+
+        ShowVirtualCameraNotice(width, height);
+        try
+        {
+            await Task.Run(_virtualCamera.RestartIfRunning);
+            VirtualCameraStatus.Text = "已安装 · 已按真实尺寸重启";
+        }
+        catch (Exception error)
+        {
+            VirtualCameraStatus.Text = "已安装 · 尺寸更新失败";
+            OperationStatus.Text = $"虚拟相机尺寸更新失败：{error.Message}";
+        }
     }
 
     /// <summary>
@@ -621,7 +625,7 @@ public partial class MainWindow : Window
     private void ShowVirtualCameraNotice(int width, int height)
     {
         VirtualCameraNoticeText.Text =
-            $"分辨率已变为 {width}×{height}，HALCON 需重新打开采集句柄才能生效。";
+            $"虚拟相机已切换为真实尺寸 {width}×{height}，请重新打开 HALCON 采集句柄。";
         VirtualCameraNoticeText.Visibility = Visibility.Visible;
     }
 

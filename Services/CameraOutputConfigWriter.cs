@@ -5,7 +5,8 @@ namespace Ant.MobileCamera.Receiver.Services;
 /// <summary>
 /// Publishes the resolution the virtual camera should expose to the phone
 /// capture size. The virtual camera reads this file when it creates its media
-/// source, so the receiver restarts the camera session after writing it.
+/// source. The receiver recreates an active camera session after writing it,
+/// because Windows Frame Server can otherwise retain the old media source.
 /// </summary>
 public sealed class CameraOutputConfigWriter
 {

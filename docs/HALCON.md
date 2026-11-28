@@ -23,11 +23,11 @@ powershell -ExecutionPolicy Bypass -File .\virtual_camera\scripts\Install-Virtua
 
 Media Foundation 在消费者打开设备时协商一次媒体类型，之后不再改变。因此：
 
-- 换分辨率或切横竖屏后，新打开的采集句柄会拿到新尺寸。
+- 换分辨率或切横竖屏后，接收端会重建虚拟相机会话，强制 Windows Frame Server 丢弃缓存的旧媒体类型。
 - **已经打开的 HALCON 采集句柄不会自动改变尺寸**，必须 `close_framegrabber` 后重新 `open_framegrabber` 才能生效。
 - 接收端界面会在尺寸变化时给出提示，状态栏显示当前发布给虚拟相机的尺寸。
 
-接收端不会为了改尺寸而重启虚拟相机会话：重启会让设备从枚举中消失，打断正在采集的句柄，而且对已存在的句柄没有任何作用。
+重建会短暂打断正在采集的句柄，这是 Media Foundation 媒体类型不能原地改变的限制；HALCON 重新打开设备后会取得手机真实尺寸。
 
 ## HDevelop 验证
 

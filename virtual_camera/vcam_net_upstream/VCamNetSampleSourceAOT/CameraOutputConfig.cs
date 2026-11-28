@@ -5,8 +5,7 @@ using Ant.MobileCamera.Frames;
 /// <summary>
 /// Reads the output resolution the receiver wants the virtual camera to use.
 /// The receiver writes this file whenever the phone capture size changes and
-/// then restarts the camera session, so the size is only sampled when a new
-/// media source is created.
+/// recreates the camera session, so the size is sampled by a new media source.
 /// </summary>
 internal static class CameraOutputConfig
 {

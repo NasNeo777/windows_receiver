@@ -35,6 +35,19 @@ public sealed class VirtualCameraService : IDisposable
 
     public void Start() => Invoke(StartCore);
 
+    /// <summary>
+    /// Recreates an active virtual-camera session so Windows creates a fresh
+    /// media source and reads the latest output size. Media Foundation keeps
+    /// the media type of a running source, even after a client closes and
+    /// reopens its capture handle.
+    /// </summary>
+    public void RestartIfRunning() => Invoke(() =>
+    {
+        if (_camera is null) return;
+        StopCore();
+        StartCore();
+    });
+
     private void StartCore()
     {
         if (_camera is not null) return;
