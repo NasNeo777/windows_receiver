@@ -191,7 +191,17 @@ public class FrameGenerator : IDisposable
                         // buffer, so the picture is not copied through an
                         // intermediate array on every frame.
                         var capacity = (int)length;
-                        if (capacity < rgbLength) return;
+                        if (capacity < rgbLength)
+                        {
+                            // The buffer is smaller than the picture, so it
+                            // is filled with black instead of being left
+                            // uninitialized. The converter would otherwise
+                            // turn memory that was never written into
+                            // colored noise.
+                            ClearBuffer(scanline, capacity);
+                            return;
+                        }
+
                         WriteBgra(scanline, capacity, sourcePixels, sourceWidth, sourceHeight, sourceStride);
                     });
                     rgbBuffer.SetCurrentLength((uint)rgbLength);
@@ -208,18 +218,19 @@ public class FrameGenerator : IDisposable
                 else
                 {
                     using var sharedBuffer = sample.GetBufferByIndex(0);
-                    var needed = checked(_width * _height * 4);
-                    var written = false;
+                    var needed = checked((int)(_width * _height * 4));
+                    var usable = 0;
                     sharedBuffer.WithLock((scanline, length, _) =>
                     {
                         var capacity = (int)length;
+                        usable = Math.Min(capacity, needed);
                         if (capacity < needed)
                         {
                             // The consumer holds a buffer for the old size,
                             // for example because the resolution changed
                             // while the capture handle was still open. The
-                            // buffer cannot hold the picture, so it is filled
-                            // with a black frame instead of leaving it
+                            // buffer cannot hold the whole picture, so it is
+                            // filled with black instead of being left
                             // uninitialized. The consumer would otherwise
                             // read memory that was never written, which is
                             // what makes the picture break up into noise.
@@ -228,13 +239,12 @@ public class FrameGenerator : IDisposable
                         }
 
                         WriteBgra(scanline, capacity, sourcePixels, sourceWidth, sourceHeight, sourceStride);
-                        written = true;
                     });
 
-                    // The length is only claimed when the picture really was
-                    // written, so the consumer never gets a buffer that
-                    // still holds leftovers of an earlier frame.
-                    sharedBuffer.SetCurrentLength(written ? (uint)needed : 0);
+                    // Only the part that was really written is announced, so
+                    // the consumer never reads memory that still holds
+                    // leftovers of an earlier frame.
+                    sharedBuffer.SetCurrentLength((uint)usable);
                 }
 
                 _frameCount++;
@@ -388,6 +398,20 @@ public class FrameGenerator : IDisposable
             ComHosting.Trace(e.ToString());
             throw;
         }
+    }
+
+    /// <summary>
+    /// Fills the buffer with black.
+    ///
+    /// A buffer that cannot hold the picture is still handed to the consumer,
+    /// so it has to hold something. Black is used because it is the picture
+    /// the consumer can show without any doubt, while memory that was never
+    /// written shows up as colored noise.
+    /// </summary>
+    private static unsafe void ClearBuffer(nint target, int capacity)
+    {
+        if (target == 0 || capacity <= 0) return;
+        new Span<byte>((void*)target, capacity).Clear();
     }
 
     /// <summary>
