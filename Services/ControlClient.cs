@@ -13,14 +13,51 @@ public sealed record CommandResponse(
     string? ErrorCode,
     string? ErrorMessage);
 
+/// <summary>
+/// An event the phone pushed to the receiver over the control socket, for
+/// example a request to save the current frame on the computer.
+/// </summary>
+public sealed record ControlEvent(string Name, JsonElement Payload, int? RequestId);
+
 public sealed class ControlClient : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, TaskCompletionSource<CommandResponse>> _pending = new();
     private readonly CancellationTokenSource _stopping = new();
+    private readonly SemaphoreSlim _sendGate = new(1, 1);
     private ClientWebSocket? _socket;
     private Task? _receiveTask;
 
     public bool IsConnected => _socket?.State == WebSocketState.Open;
+
+    /// <summary>Raised when the phone pushes an event to the receiver.</summary>
+    public event EventHandler<ControlEvent>? EventReceived;
+
+    /// <summary>
+    /// Answers an event the phone pushed. The phone has no way to learn the
+    /// outcome otherwise, so a save request can report whether a file was
+    /// actually written.
+    /// </summary>
+    public Task SendEventAckAsync(
+        string name,
+        bool success,
+        string? message = null,
+        int? requestId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var socket = _socket;
+        if (socket?.State != WebSocketState.Open) return Task.CompletedTask;
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = EventTypes.Ack,
+            protocolVersion = ProtocolConstants.Version,
+            @event = name,
+            requestId,
+            success,
+            message
+        });
+        return SendRawAsync(socket, bytes, cancellationToken);
+    }
 
     public async Task ConnectAsync(string address, int port, CancellationToken cancellationToken = default)
     {
@@ -52,12 +89,29 @@ public sealed class ControlClient : IAsyncDisposable
                 sentAt = DateTimeOffset.UtcNow,
                 payload = payload ?? new { }
             });
-            await socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken);
+            await SendRawAsync(socket, bytes, cancellationToken);
             return await completion.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
         }
         finally
         {
             _pending.TryRemove(requestId, out _);
+        }
+    }
+
+    /// <summary>
+    /// Sends one text frame. A WebSocket allows only one send at a time, so
+    /// every sender goes through the same gate.
+    /// </summary>
+    private async Task SendRawAsync(ClientWebSocket socket, byte[] bytes, CancellationToken cancellationToken)
+    {
+        await _sendGate.WaitAsync(cancellationToken);
+        try
+        {
+            await socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken);
+        }
+        finally
+        {
+            _sendGate.Release();
         }
     }
 
@@ -99,9 +153,38 @@ public sealed class ControlClient : IAsyncDisposable
         {
             using var json = JsonDocument.Parse(bytes);
             var root = json.RootElement;
-            var requestId = root.GetProperty("requestId").GetString();
+            var type = root.TryGetProperty("type", out var typeElement)
+                ? typeElement.GetString()
+                : null;
+
+            // The phone pushes events over the same socket. They carry no
+            // requestId, because the receiver did not ask for them.
+            if (type == EventTypes.Notify)
+            {
+                var name = root.TryGetProperty("event", out var eventElement)
+                    ? eventElement.GetString()
+                    : null;
+                if (string.IsNullOrWhiteSpace(name)) return;
+                var eventPayload = root.TryGetProperty("payload", out var eventPayloadElement)
+                    ? eventPayloadElement.Clone()
+                    : default;
+                int? eventRequestId = null;
+                if (root.TryGetProperty("requestId", out var idValue) &&
+                    idValue.ValueKind == JsonValueKind.Number &&
+                    idValue.TryGetInt32(out var parsedId))
+                {
+                    eventRequestId = parsedId;
+                }
+                EventReceived?.Invoke(this, new ControlEvent(name, eventPayload, eventRequestId));
+                return;
+            }
+
+            var requestId = root.TryGetProperty("requestId", out var idElement)
+                ? idElement.GetString()
+                : null;
             if (requestId is null || !_pending.TryGetValue(requestId, out var completion)) return;
-            var success = root.GetProperty("success").GetBoolean();
+            var success = root.TryGetProperty("success", out var successElement) &&
+                          successElement.GetBoolean();
             var payload = root.TryGetProperty("payload", out var payloadElement)
                 ? payloadElement.Clone()
                 : default;

@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private readonly HotkeyService _hotkeys = new();
     private readonly Dictionary<string, DiscoveredDevice> _byId = [];
     private VideoFrame? _latestFrame;
+    private VideoFrame? _lastFrame;
     private WriteableBitmap? _previewBitmap;
     private int _renderScheduled;
     private string _orientation = "portrait";
@@ -42,6 +43,7 @@ public partial class MainWindow : Window
         DataContext = this;
         _discovery.DeviceSeen += Discovery_DeviceSeen;
         _receiver.FrameReady += Receiver_FrameReady;
+        _control.EventReceived += ControlClient_EventReceived;
         _receiver.ConnectionStateChanged += (_, state) =>
             Dispatcher.BeginInvoke(() => OnVideoConnectionStateChanged(state));
         _discovery.Start();
@@ -200,6 +202,7 @@ public partial class MainWindow : Window
         CaptureResolutionText.Text = "采集 —";
         PreviewResolutionText.Text = "预览 —";
         _sharedFrames.Clear();
+        ClearVirtualCameraNotice();
         UpdateConnectionState(false);
     }
 
@@ -254,6 +257,7 @@ public partial class MainWindow : Window
             EnsureSuccess(response);
             ApplyResolutionButtons(response.Payload);
             await StartVideoAsync();
+            OperationStatus.Text = "分辨率已切换 · HALCON 需重新打开采集句柄才能看到新尺寸";
         });
     }
 
@@ -312,6 +316,7 @@ public partial class MainWindow : Window
             _orientation = orientation;
             UpdateOrientationButtons();
             await StartVideoAsync();
+            OperationStatus.Text = "方向已切换 · HALCON 需重新打开采集句柄才能看到新尺寸";
         });
     }
 
@@ -319,7 +324,7 @@ public partial class MainWindow : Window
     {
         await RunOperationAsync(async () =>
         {
-            var frame = Volatile.Read(ref _latestFrame);
+            var frame = Volatile.Read(ref _lastFrame);
             if (frame is null) throw new InvalidOperationException("还没有收到画面。 ");
             var path = await Task.Run(() => _captureSave.SaveFrame(frame));
             OperationStatus.Text = $"画面已保存（{frame.Width}×{frame.Height}）：{path}";
@@ -360,7 +365,7 @@ public partial class MainWindow : Window
 
     private void SaveLatestFrame()
     {
-        var frame = Volatile.Read(ref _latestFrame);
+        var frame = Volatile.Read(ref _lastFrame);
         if (frame is null)
         {
             OperationStatus.Text = "还没有收到画面，无法保存。";
@@ -377,6 +382,42 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Handles the events the phone pushes over the control socket. The phone
+    /// has no way to reach the receiver's window directly, so a request to
+    /// save the current frame arrives this way.
+    /// </summary>
+    private async void ControlClient_EventReceived(object? sender, ControlEvent received)
+    {
+        if (received.Name != EventNames.SaveFrame) return;
+
+        var frame = Volatile.Read(ref _lastFrame);
+        if (frame is null)
+        {
+            const string message = "还没有收到画面，无法保存。";
+            await Dispatcher.InvokeAsync(() => OperationStatus.Text = message);
+            await _control.SendEventAckAsync(received.Name, false, message, received.RequestId);
+            return;
+        }
+
+        string path;
+        try
+        {
+            path = await Task.Run(() => _captureSave.SaveFrame(frame));
+        }
+        catch (Exception error)
+        {
+            var message = $"保存失败：{error.Message}";
+            await Dispatcher.InvokeAsync(() => OperationStatus.Text = message);
+            await _control.SendEventAckAsync(received.Name, false, message, received.RequestId);
+            return;
+        }
+
+        await Dispatcher.InvokeAsync(() =>
+            OperationStatus.Text = $"画面已保存（{frame.Width}×{frame.Height}）：{path}");
+        await _control.SendEventAckAsync(received.Name, true, path, received.RequestId);
+    }
+
     private async void ToggleOrientationAsync()
     {
         var next = _orientation == "portrait" ? "landscape" : "portrait";
@@ -387,6 +428,7 @@ public partial class MainWindow : Window
             _orientation = next;
             UpdateOrientationButtons();
             await StartVideoAsync();
+            OperationStatus.Text = "方向已切换 · HALCON 需重新打开采集句柄才能看到新尺寸";
         });
     }
 
@@ -401,26 +443,60 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Keeps the virtual camera output size equal to the real capture size and
-    /// restarts the camera session so Media Foundation renegotiates.
+    /// Keeps the virtual camera output size equal to the real capture size.
+    ///
+    /// Media Foundation creates a fresh media source every time the device is
+    /// opened, and the new source reads this size. A grabber that is already
+    /// open keeps the media type it was opened with, so a running HALCON
+    /// grabber does not see the new size until it is reopened. The change is
+    /// reported to the user, because reopening the grabber is the only way to
+    /// apply it.
+    ///
+    /// The virtual camera session is deliberately not restarted here. Restarting
+    /// it makes the device disappear from the enumeration, which breaks a
+    /// grabber that is currently open, and it does not renegotiate anything
+    /// for a grabber that already exists.
     /// </summary>
-    private async Task SyncCameraOutputSizeAsync()
+    private Task ApplyCameraOutputSizeAsync(int width, int height)
     {
-        var frame = Volatile.Read(ref _latestFrame);
-        if (frame is null) return;
-        await ApplyCameraOutputSizeAsync(frame.Width, frame.Height);
-    }
-
-    private async Task ApplyCameraOutputSizeAsync(int width, int height)
-    {
-        if (width <= 0 || height <= 0) return;
-        if (_cameraOutputWidth == width && _cameraOutputHeight == height) return;
+        if (width <= 0 || height <= 0) return Task.CompletedTask;
+        var changed = _cameraOutputWidth != width || _cameraOutputHeight != height;
         _cameraOutputWidth = width;
         _cameraOutputHeight = height;
         _cameraOutputConfig.Write(width, height);
-        if (!_virtualCameraInstaller.IsInstalled) return;
-        _virtualCamera.Dispose();
-        await Task.Run(_virtualCamera.Start);
+        UpdateVirtualCameraOutputText();
+        if (changed) ShowVirtualCameraNotice(width, height);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Shows the size a freshly opened virtual camera handle negotiates. This
+    /// is the size the receiver publishes, not the size of an already open
+    /// HALCON grabber.
+    /// </summary>
+    private void UpdateVirtualCameraOutputText()
+    {
+        VirtualCameraOutputText.Text = _cameraOutputWidth > 0 && _cameraOutputHeight > 0
+            ? $"HALCON 输出 {_cameraOutputWidth}×{_cameraOutputHeight}"
+            : "HALCON 输出 —";
+    }
+
+    /// <summary>
+    /// Tells the user that the published size changed. Media Foundation fixes
+    /// the media type when the device is opened, so a running grabber keeps
+    /// the old size until it is reopened.
+    /// </summary>
+    private void ShowVirtualCameraNotice(int width, int height)
+    {
+        VirtualCameraNoticeText.Text =
+            $"分辨率已变为 {width}×{height}，HALCON 需重新打开采集句柄才能生效。";
+        VirtualCameraNoticeText.Visibility = Visibility.Visible;
+    }
+
+    private void ClearVirtualCameraNotice()
+    {
+        VirtualCameraNoticeText.Text = "";
+        VirtualCameraNoticeText.Visibility = Visibility.Collapsed;
     }
 
     private async Task SendAndReportAsync(string type, object? payload = null)
@@ -455,12 +531,16 @@ public partial class MainWindow : Window
     private void Receiver_FrameReady(object? sender, VideoFrame frame)
     {
         _sharedFrames.Publish(frame);
+        // The renderer consumes the pending frame, so a second copy is kept
+        // for saving. A save request can arrive between two frames, and it
+        // has to find a frame to write.
+        Interlocked.Exchange(ref _lastFrame, frame);
         Interlocked.Exchange(ref _latestFrame, frame);
         if (_lastCaptureWidth != frame.Width || _lastCaptureHeight != frame.Height)
         {
             _lastCaptureWidth = frame.Width;
             _lastCaptureHeight = frame.Height;
-            Dispatcher.BeginInvoke(SyncCameraOutputSizeAsync);
+            Dispatcher.BeginInvoke(() => ApplyCameraOutputSizeAsync(frame.Width, frame.Height));
         }
         if (Interlocked.Exchange(ref _renderScheduled, 1) != 0) return;
         Dispatcher.BeginInvoke(RenderLatestFrame, DispatcherPriority.Render);
@@ -555,6 +635,7 @@ public partial class MainWindow : Window
     {
         _discovery.DeviceSeen -= Discovery_DeviceSeen;
         _receiver.FrameReady -= Receiver_FrameReady;
+        _control.EventReceived -= ControlClient_EventReceived;
         await _receiver.DisposeAsync();
         await _control.DisposeAsync();
         await _discovery.DisposeAsync();

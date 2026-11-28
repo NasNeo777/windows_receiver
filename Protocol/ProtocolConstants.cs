@@ -19,3 +19,19 @@ internal static class CommandTypes
     public const string Ping = "ping";
 }
 
+/// <summary>
+/// Message types the phone pushes to the receiver without being asked. They
+/// travel over the same control socket as the command results.
+/// </summary>
+internal static class EventTypes
+{
+    public const string Notify = "event.notify";
+    public const string Ack = "event.ack";
+}
+
+internal static class EventNames
+{
+    /// <summary>The phone asks the computer to save the current frame.</summary>
+    public const string SaveFrame = "frame.save";
+}
+
