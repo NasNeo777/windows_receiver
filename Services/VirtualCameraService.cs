@@ -41,12 +41,18 @@ public sealed class VirtualCameraService : IDisposable
     /// the media type of a running source, even after a client closes and
     /// reopens its capture handle.
     /// </summary>
-    public void RestartIfRunning() => Invoke(() =>
+    public bool RestartIfRunning()
     {
-        if (_camera is null) return;
-        StopCore();
-        StartCore();
-    });
+        var restarted = false;
+        Invoke(() =>
+        {
+            if (_camera is null) return;
+            StopCore();
+            StartCore();
+            restarted = true;
+        });
+        return restarted;
+    }
 
     private void StartCore()
     {

@@ -595,8 +595,8 @@ public partial class MainWindow : Window
         ShowVirtualCameraNotice(width, height);
         try
         {
-            await Task.Run(_virtualCamera.RestartIfRunning);
-            VirtualCameraStatus.Text = "已安装 · 已按真实尺寸重启";
+            var restarted = await Task.Run(_virtualCamera.RestartIfRunning);
+            if (restarted) VirtualCameraStatus.Text = "已安装 · 已按真实尺寸重启";
         }
         catch (Exception error)
         {
