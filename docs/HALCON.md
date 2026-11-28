@@ -36,9 +36,9 @@ close_framegrabber (AcqHandle)
 
 ## 输出约定
 
-- Media Foundation 输出：RGB32，1280×720，30 fps。
-- 手机输入：640×480、1280×720 或 1920×1080 BGR24。
-- 虚拟相机按比例缩放并黑边适配到 1280×720，不拉伸画面。
+- Media Foundation 输出：RGB32，1920×1080，30 fps。
+- 手机输入：1280×720、1920×1080 或最高 3840×2160 BGR24。
+- 虚拟相机按比例缩放并黑边适配到 1920×1080，不拉伸画面。
 - 手机断流时保持虚拟相机句柄有效并输出等待画面。
 - 共享帧文件：`%ProgramData%\Ant Mobile Camera\frame-v1.bin`。
 

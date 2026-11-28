@@ -35,7 +35,7 @@ internal sealed class SharedFrameReader : IDisposable
             var stride = checked((int)_view.ReadUInt32(20));
             var pixelFormat = _view.ReadUInt32(24);
             var dataLength = checked((int)_view.ReadUInt32(40));
-            if (width is <= 0 or > 1920 || height is <= 0 or > 1080 ||
+            if (width is <= 0 or > 3840 || height is <= 0 or > 2160 ||
                 stride < width * 3 || dataLength != stride * height || pixelFormat != 1)
                 return false;
 

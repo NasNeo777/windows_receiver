@@ -17,8 +17,8 @@ public sealed class SharedFrameWriter : IDisposable
     private const ushort Version = 1;
     private const ushort HeaderSize = 48;
     private const uint PixelFormatBgr24 = 1;
-    private const int MaxWidth = 1920;
-    private const int MaxHeight = 1080;
+    private const int MaxWidth = 3840;
+    private const int MaxHeight = 2160;
     private const long Capacity = HeaderSize + (long)MaxWidth * MaxHeight * 3;
 
     private readonly object _gate = new();

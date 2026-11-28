@@ -3,8 +3,8 @@
 [GeneratedComClass]
 public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStream, IMFMediaEventGenerator, IKsControl, IDisposable
 {
-    public const int NUM_IMAGE_COLS = 1280;
-    public const int NUM_IMAGE_ROWS = 720;
+    public const int NUM_IMAGE_COLS = 1920;
+    public const int NUM_IMAGE_ROWS = 1080;
     public const int NUM_ALLOCATOR_SAMPLES = 10;
 
     internal MFAttributes _attributes; // if we derive from it, C#/WinRT doesn't see it for some reason
