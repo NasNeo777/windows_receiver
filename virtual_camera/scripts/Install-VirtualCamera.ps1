@@ -25,7 +25,17 @@ New-Item -ItemType Directory -Path $frameRoot -Force | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Failed to configure shared-frame permissions: $LASTEXITCODE" }
 
 $installedDll = Join-Path $installRoot 'VCamNetSampleSourceAOT.dll'
-& "$env:SystemRoot\System32\regsvr32.exe" /s $installedDll
-if ($LASTEXITCODE -ne 0) { throw "regsvr32 failed: $LASTEXITCODE" }
+# regsvr32.exe is a GUI subsystem binary. Calling it with the call operator
+# does not wait for it and leaves $LASTEXITCODE unset, so its real exit code
+# is read with Start-Process instead.
+$process = Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" `
+    -ArgumentList @('/s', "`"$installedDll`"") -Wait -PassThru -NoNewWindow
+if ($process.ExitCode -ne 0) { throw "regsvr32 failed: $($process.ExitCode)" }
+
+# The device is registered when its registry key is there. The exit code
+# alone is not enough, because regsvr32 also reports a non zero code for a
+# DLL it cannot load.
+$clsidKey = 'HKLM:\SOFTWARE\Classes\CLSID\{570b1532-4fcb-472f-ae37-b5daf86abfd4}\InprocServer32'
+if (-not (Test-Path -LiteralPath $clsidKey)) { throw 'regsvr32 did not register the media source.' }
 
 Write-Host 'Ant Mobile Camera virtual source installed.' -ForegroundColor Green

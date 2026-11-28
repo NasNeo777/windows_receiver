@@ -89,7 +89,18 @@ public partial class MainWindow : Window
             _virtualCamera.Dispose();
             await _virtualCameraInstaller.UninstallAsync();
             VirtualCameraStatus.Text = "未安装";
-            OperationStatus.Text = "虚拟相机已卸载。";
+            // The media source is hosted inside this app, so the DLL stays
+            // mapped while it runs and cannot be deleted right away. The
+            // device is unregistered either way; only the files remain.
+            if (_virtualCameraInstaller.IsPayloadPresent)
+            {
+                OperationStatus.Text =
+                    "虚拟相机已注销。程序仍在运行，残留文件将在下次重启 Windows 时自动删除。";
+            }
+            else
+            {
+                OperationStatus.Text = "虚拟相机已卸载。";
+            }
         });
     }
 
@@ -114,7 +125,20 @@ public partial class MainWindow : Window
     private void UpdateVirtualCameraInstallState()
     {
         var installed = _virtualCameraInstaller.IsInstalled;
-        VirtualCameraStatus.Text = installed ? "已安装" : "未安装";
+        if (installed)
+        {
+            VirtualCameraStatus.Text = "已安装";
+        }
+        else if (_virtualCameraInstaller.IsPayloadPresent)
+        {
+            // Unregistered, but the files are still there because this app
+            // is holding the media source open.
+            VirtualCameraStatus.Text = "已注销 · 残留文件待清理";
+        }
+        else
+        {
+            VirtualCameraStatus.Text = "未安装";
+        }
         InstallVirtualCameraButton.IsEnabled = !installed;
         UninstallVirtualCameraButton.IsEnabled = installed;
     }

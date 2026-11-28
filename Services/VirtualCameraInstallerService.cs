@@ -22,6 +22,17 @@ public sealed class VirtualCameraInstallerService
         }
     }
 
+    /// <summary>
+    /// True while the installed media source files are still on disk. The
+    /// device is unregistered at that point, but the files could not be
+    /// deleted because the running app still has them mapped.
+    /// </summary>
+    public bool IsPayloadPresent =>
+        Directory.Exists(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "Ant Mobile Camera",
+            "Virtual Camera"));
+
     public async Task InstallAsync()
     {
         var temporaryPayload = PreparePayloadDirectory();
