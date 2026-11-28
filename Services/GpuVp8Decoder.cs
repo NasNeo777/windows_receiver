@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
+using Ant.MobileCamera.Frames;
 
 namespace Ant.MobileCamera.Receiver.Services;
 
@@ -13,11 +14,17 @@ internal sealed class GpuVp8Decoder : IAsyncDisposable
     private string _error = "";
     private long _frameIndex;
     private bool _closing;
+    private long _lastOutputTimestamp = Stopwatch.GetTimestamp();
+    private long _lastInputTimestamp;
+    private long _submittedFrames;
+    private long _decodedFrames;
     public int Width { get; }
     public int Height { get; }
     public Exception? Failure { get; private set; }
     public string ErrorText => _error;
-    public long DecodedFrames { get; private set; }
+    public long DecodedFrames => Interlocked.Read(ref _decodedFrames);
+    public long PendingFrames => Math.Max(0, Interlocked.Read(ref _submittedFrames) - DecodedFrames);
+    public double OutputAgeSeconds => Stopwatch.GetElapsedTime(Interlocked.Read(ref _lastOutputTimestamp)).TotalSeconds;
 
     public static string? FindExecutable(string? selected = null)
     {
@@ -40,11 +47,12 @@ internal sealed class GpuVp8Decoder : IAsyncDisposable
         if (frame.Length < 10 || (frame[0] & 1) != 0 || frame[3] != 0x9d || frame[4] != 1 || frame[5] != 0x2a) return false;
         width = BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(6)) & 0x3fff;
         height = BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(8)) & 0x3fff;
-        return width > 0 && height > 0 && (long)width * height <= 3840L * 2160;
+        return VideoFrameLimits.IsSupported(width, height);
     }
 
     public GpuVp8Decoder(string executable, int width, int height, Action<byte[], int, int> decoded)
     {
+        if (!VideoFrameLimits.IsSupported(width, height)) throw new ArgumentOutOfRangeException(nameof(width), $"不支持的解码尺寸：{width}×{height}");
         Width = width; Height = height;
         var start = new ProcessStartInfo(executable)
         {
@@ -73,11 +81,12 @@ internal sealed class GpuVp8Decoder : IAsyncDisposable
                 {
                     var pixels = new byte[size];
                     await _process.StandardOutput.BaseStream.ReadExactlyAsync(pixels);
-                    DecodedFrames++;
+                    Interlocked.Increment(ref _decodedFrames);
+                    Interlocked.Exchange(ref _lastOutputTimestamp, Stopwatch.GetTimestamp());
                     decoded(pixels, width, height);
                 }
             }
-            catch (Exception error) when (error is EndOfStreamException or IOException or ObjectDisposedException)
+            catch (Exception error)
             {
                 if (!_closing) Failure = new IOException($"NVDEC 输出中断：{_error}", error);
             }
@@ -88,6 +97,10 @@ internal sealed class GpuVp8Decoder : IAsyncDisposable
     {
         if (Failure is { } failure) throw failure;
         if (_process.HasExited) throw new IOException($"NVDEC 已退出 ({_process.ExitCode})：{_error}");
+        var now = Stopwatch.GetTimestamp();
+        var lastInput = Interlocked.Read(ref _lastInputTimestamp);
+        if (PendingFrames >= 8 && OutputAgeSeconds > 2 && lastInput != 0 && Stopwatch.GetElapsedTime(lastInput, now).TotalSeconds < 1.5)
+            throw new TimeoutException($"NVDEC 持续接收数据但 {OutputAgeSeconds:F1}s 未输出，待处理 {PendingFrames} 帧。{_error}");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var pipe = _process.StandardInput.BaseStream;
         if (_frameIndex == 0)
@@ -108,6 +121,8 @@ internal sealed class GpuVp8Decoder : IAsyncDisposable
         await pipe.WriteAsync(frameHeader, timeout.Token);
         await pipe.WriteAsync(encoded, timeout.Token);
         await pipe.FlushAsync(timeout.Token);
+        Interlocked.Increment(ref _submittedFrames);
+        Interlocked.Exchange(ref _lastInputTimestamp, Stopwatch.GetTimestamp());
     }
 
     public async ValueTask DisposeAsync()

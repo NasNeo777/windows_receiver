@@ -1,5 +1,7 @@
 namespace VCamNetSampleSourceAOT;
 
+using Ant.MobileCamera.Frames;
+
 /// <summary>
 /// Reads the output resolution the receiver wants the virtual camera to use.
 /// The receiver writes this file whenever the phone capture size changes and
@@ -43,6 +45,6 @@ internal static class CameraOutputConfig
     }
 
     public static bool IsValid(int width, int height) =>
-        width is >= 64 and <= 3840 && height is >= 64 and <= 3840 &&
-        (long)width * height <= 3840L * 2160 && (width & 1) == 0 && (height & 1) == 0;
+        width >= 64 && height >= 64 && VideoFrameLimits.IsSupported(width, height) &&
+        (width & 1) == 0 && (height & 1) == 0;
 }

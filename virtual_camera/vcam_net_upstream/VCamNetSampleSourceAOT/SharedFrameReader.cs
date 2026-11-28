@@ -1,4 +1,5 @@
 using System.IO.MemoryMappedFiles;
+using Ant.MobileCamera.Frames;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 
@@ -42,7 +43,7 @@ internal sealed class SharedFrameReader : IDisposable
 
             var width = checked((int)_view.ReadUInt32(12));
             var height = checked((int)_view.ReadUInt32(16));
-            if (width is <= 0 or > 3840 || height is <= 0 or > 3840 || (long)width * height > 3840L * 2160) return (0, 0);
+            if (!VideoFrameLimits.IsSupported(width, height)) return (0, 0);
             return (width, height);
         }
         catch
@@ -102,8 +103,7 @@ internal sealed class SharedFrameReader : IDisposable
             stride = checked((int)_view.ReadUInt32(20));
             var pixelFormat = _view.ReadUInt32(24);
             var dataLength = checked((int)_view.ReadUInt32(40));
-            if (width is <= 0 or > 3840 || height is <= 0 or > 3840 ||
-                (long)width * height > 3840L * 2160 || stride < width * 3 || dataLength != stride * height || pixelFormat != 1)
+            if (!VideoFrameLimits.IsSupported(width, height) || stride < width * 3 || dataLength != stride * height || pixelFormat != 1)
                 return false;
 
             if (_source.Length != dataLength) _source = new byte[dataLength];

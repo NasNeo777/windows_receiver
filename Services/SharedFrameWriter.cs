@@ -3,6 +3,7 @@ using System.IO.MemoryMappedFiles;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Ant.MobileCamera.Receiver.Models;
+using Ant.MobileCamera.Frames;
 
 namespace Ant.MobileCamera.Receiver.Services;
 
@@ -17,9 +18,7 @@ public sealed class SharedFrameWriter : IDisposable
     private const ushort Version = 1;
     private const ushort HeaderSize = 48;
     private const uint PixelFormatBgr24 = 1;
-    private const int MaxWidth = 3840;
-    private const int MaxHeight = 2160;
-    private const long Capacity = HeaderSize + (long)MaxWidth * MaxHeight * 3;
+    private const long Capacity = HeaderSize + VideoFrameLimits.MaximumBgrBytes;
 
     private readonly object _gate = new();
     private readonly FileStream _stream;
@@ -76,8 +75,8 @@ public sealed class SharedFrameWriter : IDisposable
     {
         ArgumentNullException.ThrowIfNull(frame);
         var dataLength = checked(frame.Stride * frame.Height);
-        if (frame.Width <= 0 || frame.Height <= 0 || frame.Width > MaxWidth || frame.Height > MaxWidth ||
-            (long)frame.Width * frame.Height > (long)MaxWidth * MaxHeight || dataLength > Capacity - HeaderSize)
+        if (!VideoFrameLimits.IsSupported(frame.Width, frame.Height) || frame.Stride < frame.Width * 3 ||
+            dataLength > Capacity - HeaderSize || dataLength > frame.Bgr24.Length)
             throw new InvalidOperationException($"共享帧超出上限：{frame.Width}×{frame.Height}。");
 
         lock (_gate)

@@ -25,7 +25,8 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     public Task WaitForFirstFrameAsync(TimeSpan timeout) => _firstFrame.Task.WaitAsync(timeout);
     public bool PreferGpuDecoding { get; set; } = true;
     public string? GpuDecoderExecutable { get; set; }
-    public string DecoderStatus => Volatile.Read(ref _decoderStatus);
+    public string DecoderStatus => _gpuDecoder is { PendingFrames: >= 8, OutputAgeSeconds: > 1 } ?
+        "GPU NVDEC 输出停滞，正在恢复" : Volatile.Read(ref _decoderStatus);
     public string DecodeTimingLabel => _gpuDecoder is null ? "解码" : "提交";
     private readonly object _decodeGate = new();
     private bool _waitingForKeyframe;
@@ -353,6 +354,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             {
                 if (_gpuDecoder is not null && keyframe && (_gpuDecoder.Width != width || _gpuDecoder.Height != height))
                 {
+                    _sessionLog?.Write("gpu-resize", new { oldWidth = _gpuDecoder.Width, oldHeight = _gpuDecoder.Height, width, height });
                     var old = _gpuDecoder; _gpuDecoder = null;
                     await old.DisposeAsync();
                 }
@@ -497,6 +499,8 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
                 completeFrameAgeMs = Age(Interlocked.Read(ref _lastEncodedTick)),
                 decodedFrameAgeMs = Age(Interlocked.Read(ref _lastDecodedTick)),
                 twccReports = FeedbackReports,
+                gpuPendingFrames = _gpuDecoder?.PendingFrames,
+                gpuOutputAgeSeconds = _gpuDecoder?.OutputAgeSeconds,
                 twccTimestampFallbacks = Interlocked.Read(ref _feedbackTimestampFallbacks),
                 feedback = FeedbackStatus,
                 cpuPercent = (cpu - _previousCpuMilliseconds) / (seconds * 1000 * Environment.ProcessorCount) * 100,
