@@ -1,7 +1,7 @@
 <Window x:Class="Ant.MobileCamera.Receiver.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Ant Mobile Camera" Height="760" Width="1180"
+        Title="Ant Mobile Camera" Icon="Assets/Brand/app-icon-master.png" Height="760" Width="1180"
         MinHeight="620" MinWidth="940" Background="#F2F4F7">
   <Grid Margin="16">
     <Grid.ColumnDefinitions>
@@ -46,7 +46,8 @@
             <ScaleTransform ScaleX="{Binding ElementName=ZoomSlider, Path=Value}"
                             ScaleY="{Binding ElementName=ZoomSlider, Path=Value}" />
           </Grid.LayoutTransform>
-          <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+          <Image x:Name="PreviewImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+          <StackPanel x:Name="EmptyPreview" HorizontalAlignment="Center" VerticalAlignment="Center">
             <TextBlock Text="ANT" FontSize="54" FontWeight="Bold" Foreground="#5FE9D0" HorizontalAlignment="Center" />
             <TextBlock Text="等待视频流" FontSize="18" Foreground="White" HorizontalAlignment="Center" />
             <TextBlock Text="WebRTC/H.264 将在第二阶段接入" Margin="0,6,0,0" Foreground="#98A2B3" />

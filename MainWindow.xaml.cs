@@ -3,6 +3,9 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Ant.MobileCamera.Receiver.Models;
 using Ant.MobileCamera.Receiver.Protocol;
 using Ant.MobileCamera.Receiver.Services;
@@ -13,7 +16,11 @@ public partial class MainWindow : Window
 {
     private readonly DeviceDiscoveryService _discovery = new();
     private readonly ControlClient _control = new();
+    private readonly WebRtcReceiverService _receiver = new();
     private readonly Dictionary<string, DiscoveredDevice> _byId = [];
+    private VideoFrame? _latestFrame;
+    private WriteableBitmap? _previewBitmap;
+    private int _renderScheduled;
 
     public ObservableCollection<DiscoveredDevice> Devices { get; } = [];
 
@@ -22,6 +29,9 @@ public partial class MainWindow : Window
         InitializeComponent();
         DataContext = this;
         _discovery.DeviceSeen += Discovery_DeviceSeen;
+        _receiver.FrameReady += Receiver_FrameReady;
+        _receiver.ConnectionStateChanged += (_, state) =>
+            Dispatcher.BeginInvoke(() => OperationStatus.Text = $"视频连接：{state}");
         _discovery.Start();
     }
 
@@ -61,7 +71,8 @@ public partial class MainWindow : Window
             await _control.ConnectAsync(device.Address, device.ControlPort);
             var response = await _control.SendAsync(CommandTypes.Capabilities);
             EnsureSuccess(response);
-            OperationStatus.Text = $"已连接 {device.Name} · {FormatPayload(response.Payload)}";
+            OperationStatus.Text = $"已连接 {device.Name}，正在建立视频…";
+            await StartVideoAsync();
         });
     }
 
@@ -102,6 +113,61 @@ public partial class MainWindow : Window
             EnsureSuccess(response);
             OperationStatus.Text = $"命令成功 · {FormatPayload(response.Payload)}";
         });
+    }
+
+    private async Task StartVideoAsync()
+    {
+        var offer = await _receiver.CreateOfferAsync();
+        var response = await _control.SendAsync(
+            CommandTypes.StartStream,
+            new { type = "offer", sdp = offer });
+        EnsureSuccess(response);
+        var answer = response.Payload.GetProperty("sdp").GetString()
+                     ?? throw new InvalidDataException("手机未返回 WebRTC answer。 ");
+        await _receiver.ApplyAnswerAsync(answer);
+        OperationStatus.Text = "视频连接已建立，等待首帧。";
+    }
+
+    private void Receiver_FrameReady(object? sender, VideoFrame frame)
+    {
+        Interlocked.Exchange(ref _latestFrame, frame);
+        if (Interlocked.Exchange(ref _renderScheduled, 1) != 0) return;
+        Dispatcher.BeginInvoke(RenderLatestFrame, DispatcherPriority.Render);
+    }
+
+    private void RenderLatestFrame()
+    {
+        try
+        {
+            var frame = Interlocked.Exchange(ref _latestFrame, null);
+            if (frame is null) return;
+            if (_previewBitmap is null ||
+                _previewBitmap.PixelWidth != frame.Width ||
+                _previewBitmap.PixelHeight != frame.Height)
+            {
+                _previewBitmap = new WriteableBitmap(
+                    frame.Width,
+                    frame.Height,
+                    96,
+                    96,
+                    PixelFormats.Bgr24,
+                    null);
+                PreviewImage.Source = _previewBitmap;
+            }
+            _previewBitmap.WritePixels(
+                new Int32Rect(0, 0, frame.Width, frame.Height),
+                frame.Bgr24,
+                frame.Stride,
+                0);
+            EmptyPreview.Visibility = Visibility.Collapsed;
+            OperationStatus.Text = $"实时画面 · {frame.Width}×{frame.Height} · 固定镜头 1.0×";
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _renderScheduled, 0);
+            if (_latestFrame is not null && Interlocked.Exchange(ref _renderScheduled, 1) == 0)
+                Dispatcher.BeginInvoke(RenderLatestFrame, DispatcherPriority.Render);
+        }
     }
 
     private async Task CaptureAsync()
@@ -148,6 +214,8 @@ public partial class MainWindow : Window
     protected override async void OnClosed(EventArgs e)
     {
         _discovery.DeviceSeen -= Discovery_DeviceSeen;
+        _receiver.FrameReady -= Receiver_FrameReady;
+        await _receiver.DisposeAsync();
         await _control.DisposeAsync();
         await _discovery.DisposeAsync();
         base.OnClosed(e);

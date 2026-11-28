@@ -9,5 +9,12 @@
     <AssemblyName>Ant.MobileCamera.Receiver</AssemblyName>
     <RootNamespace>Ant.MobileCamera.Receiver</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\Brand\app-icon-master.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="SIPSorcery" Version="10.0.17" />
+    <PackageReference Include="SIPSorcery.VP8" Version="10.0.17" />
+  </ItemGroup>
 </Project>
 
