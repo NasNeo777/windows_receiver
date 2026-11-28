@@ -11,6 +11,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets\Brand\app-icon-master.png" />
+    <Compile Remove="virtual_camera\**\*.cs" />
+    <EmbeddedResource Remove="virtual_camera\**\*" />
+    <None Remove="virtual_camera\**\*" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="SIPSorcery" Version="10.0.17" />

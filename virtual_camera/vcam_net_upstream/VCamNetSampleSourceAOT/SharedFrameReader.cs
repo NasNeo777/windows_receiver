@@ -1,0 +1,117 @@
+using System.IO.MemoryMappedFiles;
+
+namespace VCamNetSampleSourceAOT;
+
+internal sealed class SharedFrameReader : IDisposable
+{
+    private const uint Magic = 0x46544E41;
+    private const ushort Version = 1;
+    private const long HeaderSize = 48;
+    private static readonly string FrameFilePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "Ant Mobile Camera",
+        "frame-v1.bin");
+
+    private MemoryMappedFile? _mapping;
+    private MemoryMappedViewAccessor? _view;
+    private DateTime _lastOpenAttempt;
+    private byte[] _source = [];
+    private byte[] _bgra = [];
+
+    public bool TryReadBgra(int targetWidth, int targetHeight, out byte[] pixels)
+    {
+        pixels = [];
+        if (!EnsureOpen()) return false;
+
+        try
+        {
+            var sequenceBefore = _view!.ReadUInt32(8);
+            if ((sequenceBefore & 1) != 0 || _view.ReadUInt32(0) != Magic ||
+                _view.ReadUInt16(4) != Version || _view.ReadUInt32(44) != 0)
+                return false;
+
+            var width = checked((int)_view.ReadUInt32(12));
+            var height = checked((int)_view.ReadUInt32(16));
+            var stride = checked((int)_view.ReadUInt32(20));
+            var pixelFormat = _view.ReadUInt32(24);
+            var dataLength = checked((int)_view.ReadUInt32(40));
+            if (width is <= 0 or > 1920 || height is <= 0 or > 1080 ||
+                stride < width * 3 || dataLength != stride * height || pixelFormat != 1)
+                return false;
+
+            if (_source.Length != dataLength) _source = new byte[dataLength];
+            _view.ReadArray(HeaderSize, _source, 0, dataLength);
+            var sequenceAfter = _view.ReadUInt32(8);
+            if (sequenceBefore != sequenceAfter || (sequenceAfter & 1) != 0) return false;
+
+            ScaleLetterboxed(width, height, stride, targetWidth, targetHeight);
+            pixels = _bgra;
+            return true;
+        }
+        catch
+        {
+            Close();
+            return false;
+        }
+    }
+
+    private bool EnsureOpen()
+    {
+        if (_view != null) return true;
+        if (DateTime.UtcNow - _lastOpenAttempt < TimeSpan.FromSeconds(1)) return false;
+        _lastOpenAttempt = DateTime.UtcNow;
+        if (!File.Exists(FrameFilePath)) return false;
+        try
+        {
+            _mapping = MemoryMappedFile.CreateFromFile(
+                FrameFilePath, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
+            _view = _mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+            return true;
+        }
+        catch
+        {
+            Close();
+            return false;
+        }
+    }
+
+    private void ScaleLetterboxed(int sourceWidth, int sourceHeight, int sourceStride, int targetWidth, int targetHeight)
+    {
+        var targetLength = checked(targetWidth * targetHeight * 4);
+        if (_bgra.Length != targetLength) _bgra = new byte[targetLength];
+        Array.Clear(_bgra);
+        for (var i = 3; i < _bgra.Length; i += 4) _bgra[i] = 255;
+
+        var scale = Math.Min((double)targetWidth / sourceWidth, (double)targetHeight / sourceHeight);
+        var drawWidth = Math.Max(1, (int)Math.Round(sourceWidth * scale));
+        var drawHeight = Math.Max(1, (int)Math.Round(sourceHeight * scale));
+        var offsetX = (targetWidth - drawWidth) / 2;
+        var offsetY = (targetHeight - drawHeight) / 2;
+
+        for (var y = 0; y < drawHeight; y++)
+        {
+            var sourceY = Math.Min(sourceHeight - 1, y * sourceHeight / drawHeight);
+            var sourceRow = sourceY * sourceStride;
+            var targetRow = ((offsetY + y) * targetWidth + offsetX) * 4;
+            for (var x = 0; x < drawWidth; x++)
+            {
+                var sourceX = Math.Min(sourceWidth - 1, x * sourceWidth / drawWidth);
+                var sourceIndex = sourceRow + sourceX * 3;
+                var targetIndex = targetRow + x * 4;
+                _bgra[targetIndex] = _source[sourceIndex];
+                _bgra[targetIndex + 1] = _source[sourceIndex + 1];
+                _bgra[targetIndex + 2] = _source[sourceIndex + 2];
+            }
+        }
+    }
+
+    private void Close()
+    {
+        _view?.Dispose();
+        _mapping?.Dispose();
+        _view = null;
+        _mapping = null;
+    }
+
+    public void Dispose() => Close();
+}

@@ -4,7 +4,7 @@
 public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStream, IMFMediaEventGenerator, IKsControl, IDisposable
 {
     public const int NUM_IMAGE_COLS = 1280;
-    public const int NUM_IMAGE_ROWS = 960;
+    public const int NUM_IMAGE_ROWS = 720;
     public const int NUM_ALLOCATOR_SAMPLES = 10;
 
     internal MFAttributes _attributes; // if we derive from it, C#/WinRT doesn't see it for some reason
@@ -34,7 +34,7 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             _queue = new ComObject<IMFMediaEventQueue>(queue);
 
             // set 1 here to force RGB32 only
-            var mediaTypes = new IMFMediaType[2];
+            var mediaTypes = new IMFMediaType[1];
 
             // RGB
             Functions.MFCreateMediaType(out var rgbObj).ThrowOnError();
@@ -156,8 +156,10 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             return Constants.E_POINTER;
         }
 
-        allocator.Object.SetDirectXManager(manager).ThrowOnError();
-        return _generator.SetD3DManager(manager, NUM_IMAGE_COLS, NUM_IMAGE_ROWS);
+        // Keep system-memory RGB32 samples. HALCON's MediaFoundation producer
+        // consumes them directly and the shared-frame reader stays independent
+        // from the camera host's D3D device.
+        return Constants.S_OK;
     }
 
     public HRESULT BeginGetEvent(IMFAsyncCallback callback, nint state)

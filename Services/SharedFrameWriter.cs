@@ -1,4 +1,6 @@
 using System.IO.MemoryMappedFiles;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Ant.MobileCamera.Receiver.Models;
 
 namespace Ant.MobileCamera.Receiver.Services;
@@ -6,7 +8,10 @@ namespace Ant.MobileCamera.Receiver.Services;
 /// <summary>Publishes the latest decoded frame for the native virtual camera.</summary>
 public sealed class SharedFrameWriter : IDisposable
 {
-    public const string MappingName = @"Local\AntMobileCamera.Frame.v1";
+    public static readonly string FrameFilePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "Ant Mobile Camera",
+        "frame-v1.bin");
     private const uint Magic = 0x46544E41; // "ANTF" in little-endian
     private const ushort Version = 1;
     private const ushort HeaderSize = 48;
@@ -23,9 +28,37 @@ public sealed class SharedFrameWriter : IDisposable
 
     public SharedFrameWriter()
     {
-        _mapping = MemoryMappedFile.CreateOrOpen(MappingName, Capacity, MemoryMappedFileAccess.ReadWrite);
+        EnsureSharedDirectory();
+        _mapping = MemoryMappedFile.CreateFromFile(
+            FrameFilePath,
+            FileMode.OpenOrCreate,
+            null,
+            Capacity,
+            MemoryMappedFileAccess.ReadWrite);
         _view = _mapping.CreateViewAccessor(0, Capacity, MemoryMappedFileAccess.ReadWrite);
         WriteHeader(0, 0, 0, 0, 0, 1);
+    }
+
+    private static void EnsureSharedDirectory()
+    {
+        var directory = Path.GetDirectoryName(FrameFilePath)!;
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var security = new DirectorySecurity(directory, AccessControlSections.Access);
+            var localService = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+            security.AddAccessRule(new FileSystemAccessRule(
+                localService,
+                FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            new DirectoryInfo(directory).SetAccessControl(security);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // An installer can apply this ACL later; keep the receiver usable for preview.
+        }
     }
 
     public void Publish(VideoFrame frame)

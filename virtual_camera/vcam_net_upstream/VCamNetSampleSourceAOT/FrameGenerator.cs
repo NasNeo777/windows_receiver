@@ -20,6 +20,7 @@ public class FrameGenerator : IDisposable
     private IComObject<IMFTransform>? _converter;
     private IComObject<IWICBitmap>? _bitmap;
     private IComObject<IMFDXGIDeviceManager>? _dxgiManager;
+    private readonly SharedFrameReader _sharedFrames = new();
 
     public bool HasD3DManager => _texture != null;
     public ulong FrameCount => _frameCount;
@@ -162,8 +163,20 @@ public class FrameGenerator : IDisposable
             ArgumentNullException.ThrowIfNull(sample);
             IComObject<IMFSample> outSample;
 
+            byte[] sharedPixels = [];
+            var hasSharedFrame = _bitmap != null &&
+                _sharedFrames.TryReadBgra((int)_width, (int)_height, out sharedPixels);
+            if (hasSharedFrame)
+            {
+                using var writeLock = _bitmap!.Lock(WICBitmapLockFlags.WICBitmapLockWrite);
+                writeLock.Object.GetDataPointer(out var writeSize, out var writePointer).ThrowOnError();
+                if (writeSize < sharedPixels.Length)
+                    throw new InvalidDataException("The WIC target is smaller than the shared frame.");
+                Marshal.Copy(sharedPixels, 0, writePointer, sharedPixels.Length);
+            }
+
             // render something on image common to CPU & GPU
-            if (_renderTarget != null && _textFormat != null && _dwrite != null && _whiteBrush != null && _blockBrushes != null)
+            if (!hasSharedFrame && _renderTarget != null && _textFormat != null && _dwrite != null && _whiteBrush != null && _blockBrushes != null)
             {
                 _renderTarget.BeginDraw();
                 _renderTarget.Clear(new D3DCOLORVALUE(1, 0, 0, 1));
@@ -335,6 +348,7 @@ public class FrameGenerator : IDisposable
                     _dwrite.SafeDispose();
                     _renderTarget.SafeDispose();
                     _converter.SafeDispose();
+                    _sharedFrames.Dispose();
                 }
 
                 // free unmanaged resources (unmanaged objects) and override finalizer
