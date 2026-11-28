@@ -213,6 +213,16 @@
           <TextBlock Text="光学倍率锁定 1.0× · Windows 仅调整预览" Foreground="{StaticResource Muted}" Margin="0,3,0,0" FontSize="12" />
         </StackPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Border x:Name="PhoneBatteryBadge" Background="#242A30" CornerRadius="16" Padding="11,6"
+                  Margin="0,0,8,0" VerticalAlignment="Center"
+                  ToolTip="手机电量每 3 秒更新一次">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock x:Name="PhoneBatteryIcon" Text="▱" Foreground="{StaticResource Muted}"
+                         FontSize="14" Margin="0,0,6,0" />
+              <TextBlock x:Name="PhoneBatteryText" Text="手机电量 —" Foreground="{StaticResource Muted}"
+                         FontSize="12" FontWeight="SemiBold" />
+            </StackPanel>
+          </Border>
           <Border Background="#1D2926" CornerRadius="16" Padding="11,6" VerticalAlignment="Center">
             <StackPanel Orientation="Horizontal">
               <Ellipse Width="7" Height="7" Fill="{StaticResource Accent}" Margin="0,0,7,0" />
@@ -305,7 +315,9 @@
               <StackPanel Margin="0,0,0,10">
                 <TextBlock Text="画面操作" Style="{StaticResource MetricLabel}" Margin="0,0,0,6" />
                 <StackPanel Orientation="Horizontal">
-                  <Button Content="拍照" Tag="capture" Click="CommandButton_Click" Style="{StaticResource AccentButton}" ToolTip="遥控手机拍照" />
+                  <Button Content="重新对焦并锁定" Click="RefocusAndLock_Click" Style="{StaticResource AccentButton}"
+                          ToolTip="让手机以画面中心自动对焦和测光，等待稳定后锁定焦点与曝光" />
+                  <Button Content="拍照" Tag="capture" Click="CommandButton_Click" Style="{StaticResource QuietButton}" ToolTip="遥控手机拍照" Margin="6,0,0,0" />
                   <Button Content="保存画面" Click="SaveFrameButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" />
                   <Button Content="设置" Click="SettingsButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" />
                 </StackPanel>

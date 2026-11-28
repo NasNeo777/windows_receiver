@@ -14,6 +14,7 @@ internal static class CommandTypes
     public const string SetOrientation = "camera.setOrientation";
     public const string Capture = "camera.capture";
     public const string SetFlash = "camera.setFlash";
+    public const string RefocusAndLock = "camera.refocusAndLock";
     public const string StartStream = "stream.start";
     public const string StopStream = "stream.stop";
     public const string StreamStats = "stream.stats";

@@ -263,6 +263,7 @@ public partial class MainWindow : Window
         _phoneStatsJson = "未连接手机";
         PhoneDiagnosticsStatus.Text = "手机统计：未连接";
         PhoneSummaryText.Text = "手机统计：未连接";
+        UpdateBatteryStatus(null, null);
         // Ask the phone to stop streaming first so it releases the camera.
         if (_control.IsConnected)
         {
@@ -329,6 +330,27 @@ public partial class MainWindow : Window
     {
         var lens = (sender as Button)?.Tag as string ?? "back";
         await SendAndReportAsync(CommandTypes.SwitchCamera, new { lens });
+    }
+
+    private async void RefocusAndLock_Click(object sender, RoutedEventArgs e)
+    {
+        await RunOperationAsync(async () =>
+        {
+            OperationStatus.Text = "正在以画面中心自动对焦和测光…";
+            var response = await _control.SendAsync(CommandTypes.RefocusAndLock);
+            EnsureSuccess(response);
+            var focusLocked = response.Payload.TryGetProperty("focusLocked", out var focus) &&
+                              focus.ValueKind == JsonValueKind.True;
+            var exposureLocked = response.Payload.TryGetProperty("exposureLocked", out var exposure) &&
+                                 exposure.ValueKind == JsonValueKind.True;
+            OperationStatus.Text = focusLocked && exposureLocked
+                ? "对焦与曝光已锁定 · 现在可进行标定或测量"
+                : focusLocked
+                    ? "对焦已锁定；当前设备未能锁定曝光"
+                    : exposureLocked
+                        ? "曝光已锁定；当前镜头未能锁定对焦"
+                        : "当前镜头未能锁定对焦或曝光";
+        });
     }
 
     private async void ResolutionButton_Click(object sender, RoutedEventArgs e)
@@ -974,6 +996,27 @@ public partial class MainWindow : Window
         if (PhoneSummaryText.Inlines.Count == 0) PhoneSummaryText.Text = "手机统计已读取 · 展开查看详情";
     }
 
+    private void UpdateBatteryStatus(int? level, string? state)
+    {
+        if (level is null)
+        {
+            PhoneBatteryIcon.Text = "▱";
+            PhoneBatteryText.Text = "手机电量 —";
+            PhoneBatteryIcon.Foreground = PhoneBatteryText.Foreground = Signal("Muted");
+            return;
+        }
+
+        var percent = Math.Clamp(level.Value, 0, 100);
+        var charging = state is "charging" or "full";
+        PhoneBatteryIcon.Text = charging ? "ϟ" : "▰";
+        PhoneBatteryText.Text = charging ? $"手机电量 {percent}% · 充电中" : $"手机电量 {percent}%";
+        var signal = charging || percent > 20 ? "SignalGood" : percent > 10 ? "SignalWarning" : "SignalDanger";
+        PhoneBatteryIcon.Foreground = PhoneBatteryText.Foreground = Signal(signal);
+        System.Windows.Automation.AutomationProperties.SetName(
+            PhoneBatteryBadge,
+            charging ? $"手机电量百分之 {percent}，正在充电" : $"手机电量百分之 {percent}");
+    }
+
     private async Task RefreshPhoneDiagnosticsAsync()
     {
         _phoneStatsBusy = true;
@@ -987,6 +1030,23 @@ public partial class MainWindow : Window
             _phoneStatsJson = response.Payload.GetRawText();
             _receiver.LogPhoneStats(response.Payload);
             var descriptions = new List<string>();
+            if (response.Payload.TryGetProperty("battery", out var battery) &&
+                battery.ValueKind == JsonValueKind.Object &&
+                battery.TryGetProperty("level", out var batteryLevel) &&
+                batteryLevel.TryGetInt32(out var level))
+            {
+                var state = battery.TryGetProperty("state", out var batteryState)
+                    ? batteryState.GetString()
+                    : null;
+                UpdateBatteryStatus(level, state);
+                descriptions.Add(state is "charging" or "full"
+                    ? $"电量 {Math.Clamp(level, 0, 100)}%（充电中）"
+                    : $"电量 {Math.Clamp(level, 0, 100)}%");
+            }
+            else
+            {
+                UpdateBatteryStatus(null, null);
+            }
             if (response.Payload.TryGetProperty("reports", out var reports))
             {
             UpdatePhoneSummary(reports);
