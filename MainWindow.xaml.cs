@@ -20,10 +20,15 @@ public partial class MainWindow : Window
     private readonly SharedFrameWriter _sharedFrames = new();
     private readonly VirtualCameraService _virtualCamera = new();
     private readonly VirtualCameraInstallerService _virtualCameraInstaller = new();
+    private readonly CaptureSaveService _captureSave = new();
+    private readonly CameraOutputConfigWriter _cameraOutputConfig = new();
+    private readonly HotkeyService _hotkeys = new();
     private readonly Dictionary<string, DiscoveredDevice> _byId = [];
     private VideoFrame? _latestFrame;
     private WriteableBitmap? _previewBitmap;
     private int _renderScheduled;
+    private string _orientation = "portrait";
+    private bool _hotkeysRegistered;
 
     public ObservableCollection<DiscoveredDevice> Devices { get; } = [];
 
@@ -42,6 +47,8 @@ public partial class MainWindow : Window
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         UpdateVirtualCameraInstallState();
+        ApplySettingsToUi();
+        RegisterHotkeys();
         if (!_virtualCameraInstaller.IsInstalled) return;
         try
         {

@@ -22,6 +22,7 @@ public sealed class SharedFrameWriter : IDisposable
     private const long Capacity = HeaderSize + (long)MaxWidth * MaxHeight * 3;
 
     private readonly object _gate = new();
+    private readonly FileStream _stream;
     private readonly MemoryMappedFile _mapping;
     private readonly MemoryMappedViewAccessor _view;
     private uint _sequence;
@@ -30,12 +31,21 @@ public sealed class SharedFrameWriter : IDisposable
     public SharedFrameWriter()
     {
         EnsureSharedDirectory();
-        _mapping = MemoryMappedFile.CreateFromFile(
+        // ReadWrite sharing is required. MemoryMappedFile.CreateFromFile(path)
+        // uses FileShare.Read, which rejects the camera process while this
+        // writer keeps the file open.
+        _stream = new FileStream(
             FrameFilePath,
             FileMode.OpenOrCreate,
+            FileAccess.ReadWrite,
+            FileShare.ReadWrite);
+        _mapping = MemoryMappedFile.CreateFromFile(
+            _stream,
             null,
             Capacity,
-            MemoryMappedFileAccess.ReadWrite);
+            MemoryMappedFileAccess.ReadWrite,
+            HandleInheritability.None,
+            leaveOpen: true);
         _view = _mapping.CreateViewAccessor(0, Capacity, MemoryMappedFileAccess.ReadWrite);
         WriteHeader(0, 0, 0, 0, 0, 1);
     }
@@ -114,6 +124,7 @@ public sealed class SharedFrameWriter : IDisposable
             _disposed = true;
             _view.Dispose();
             _mapping.Dispose();
+            _stream.Dispose();
         }
     }
 }

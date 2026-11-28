@@ -12,22 +12,27 @@ internal sealed class SharedFrameReader : IDisposable
         "Ant Mobile Camera",
         "frame-v1.bin");
 
+    private FileStream? _stream;
     private MemoryMappedFile? _mapping;
     private MemoryMappedViewAccessor? _view;
     private DateTime _lastOpenAttempt;
     private byte[] _source = [];
     private byte[] _bgra = [];
+    private int _cachedWidth;
+    private int _cachedHeight;
+    private bool _hasFrame;
 
     public bool TryReadBgra(int targetWidth, int targetHeight, out byte[] pixels)
     {
         pixels = [];
-        if (!EnsureOpen()) return false;
+        if (!EnsureOpen()) return ReturnCached(targetWidth, targetHeight, out pixels);
 
         try
         {
             var sequenceBefore = _view!.ReadUInt32(8);
-            if ((sequenceBefore & 1) != 0 || _view.ReadUInt32(0) != Magic ||
-                _view.ReadUInt16(4) != Version || _view.ReadUInt32(44) != 0)
+            if ((sequenceBefore & 1) != 0)
+                return ReturnCached(targetWidth, targetHeight, out pixels);
+            if (_view.ReadUInt32(0) != Magic || _view.ReadUInt16(4) != Version || _view.ReadUInt32(44) != 0)
                 return false;
 
             var width = checked((int)_view.ReadUInt32(12));
@@ -42,16 +47,20 @@ internal sealed class SharedFrameReader : IDisposable
             if (_source.Length != dataLength) _source = new byte[dataLength];
             _view.ReadArray(HeaderSize, _source, 0, dataLength);
             var sequenceAfter = _view.ReadUInt32(8);
-            if (sequenceBefore != sequenceAfter || (sequenceAfter & 1) != 0) return false;
+            if (sequenceBefore != sequenceAfter || (sequenceAfter & 1) != 0)
+                return ReturnCached(targetWidth, targetHeight, out pixels);
 
             ScaleLetterboxed(width, height, stride, targetWidth, targetHeight);
+            _cachedWidth = targetWidth;
+            _cachedHeight = targetHeight;
+            _hasFrame = true;
             pixels = _bgra;
             return true;
         }
         catch
         {
             Close();
-            return false;
+            return ReturnCached(targetWidth, targetHeight, out pixels);
         }
     }
 
@@ -63,8 +72,9 @@ internal sealed class SharedFrameReader : IDisposable
         if (!File.Exists(FrameFilePath)) return false;
         try
         {
+            _stream = new FileStream(FrameFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             _mapping = MemoryMappedFile.CreateFromFile(
-                FrameFilePath, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
+                _stream, null, 0, MemoryMappedFileAccess.Read, HandleInheritability.None, leaveOpen: true);
             _view = _mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
             return true;
         }
@@ -105,12 +115,26 @@ internal sealed class SharedFrameReader : IDisposable
         }
     }
 
+    private bool ReturnCached(int targetWidth, int targetHeight, out byte[] pixels)
+    {
+        if (_hasFrame && _cachedWidth == targetWidth && _cachedHeight == targetHeight)
+        {
+            pixels = _bgra;
+            return true;
+        }
+
+        pixels = [];
+        return false;
+    }
+
     private void Close()
     {
         _view?.Dispose();
         _mapping?.Dispose();
+        _stream?.Dispose();
         _view = null;
         _mapping = null;
+        _stream = null;
     }
 
     public void Dispose() => Close();

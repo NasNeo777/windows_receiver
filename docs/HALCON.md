@@ -41,6 +41,7 @@ close_framegrabber (AcqHandle)
 - 虚拟相机按比例缩放并黑边适配到 1920×1080，不拉伸画面。
 - 手机断流时保持虚拟相机句柄有效并输出等待画面。
 - 共享帧文件：`%ProgramData%\Ant Mobile Camera\frame-v1.bin`。
+- 写入端与读取端都以 `FileShare.ReadWrite` 打开该文件；写入端独占会导致相机侧读帧失败、退回占位画面。
 
 ## 卸载
 

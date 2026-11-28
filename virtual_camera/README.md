@@ -8,6 +8,8 @@
 - `scripts/Install-VirtualCamera.ps1`：管理员安装、权限配置和 `regsvr32` 注册。
 - `scripts/Uninstall-VirtualCamera.ps1`：安全注销并移除固定安装目录。
 
-媒体源固定暴露 RGB32 1280×720/30 fps。C# 接收端将最新 BGR24 解码帧写入 `%ProgramData%\Ant Mobile Camera\frame-v1.bin`；源按比例缩放并转换为 BGRA/RGB32。原项目的 MIT 许可证随发布目录一并输出。
+媒体源固定暴露 RGB32 1920×1080/30 fps。C# 接收端将最新 BGR24 解码帧写入 `%ProgramData%\Ant Mobile Camera\frame-v1.bin`；源按比例缩放并转换为 BGRA/RGB32。原项目的 MIT 许可证随发布目录一并输出。
+
+共享帧文件由接收端写入、相机进程读取，两端都必须用 `FileShare.ReadWrite` 打开；写入端独占会让相机读帧失败并显示上游示例的占位画面。
 
 详细 HALCON 操作见 [`../docs/HALCON.md`](../docs/HALCON.md)。

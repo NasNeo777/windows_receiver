@@ -163,16 +163,22 @@ public class FrameGenerator : IDisposable
             ArgumentNullException.ThrowIfNull(sample);
             IComObject<IMFSample> outSample;
 
-            byte[] sharedPixels = [];
-            var hasSharedFrame = _bitmap != null &&
-                _sharedFrames.TryReadBgra((int)_width, (int)_height, out sharedPixels);
-            if (hasSharedFrame)
+            var hasSharedFrame = _sharedFrames.TryReadBgra((int)_width, (int)_height, out var sharedPixels);
+            // The D2D render target owns the WIC bitmap, so a shared frame is copied
+            // straight into the CPU sample. Locking that bitmap fails while the
+            // placeholder render target exists.
+            if (hasSharedFrame && !HasD3DManager && format != Constants.MFVideoFormat_NV12)
             {
-                using var writeLock = _bitmap!.Lock(WICBitmapLockFlags.WICBitmapLockWrite);
-                writeLock.Object.GetDataPointer(out var writeSize, out var writePointer).ThrowOnError();
-                if (writeSize < sharedPixels.Length)
-                    throw new InvalidDataException("The WIC target is smaller than the shared frame.");
-                Marshal.Copy(sharedPixels, 0, writePointer, sharedPixels.Length);
+                using var sharedBuffer = sample.GetBufferByIndex(0);
+                sharedBuffer.WithLock((scanline, length, _) =>
+                {
+                    var count = Math.Min(sharedPixels.Length, (int)length);
+                    if (count > 0)
+                        Marshal.Copy(sharedPixels, 0, scanline, count);
+                });
+                sharedBuffer.SetCurrentLength((uint)sharedPixels.Length);
+                _frameCount++;
+                return sample;
             }
 
             // render something on image common to CPU & GPU

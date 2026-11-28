@@ -17,6 +17,11 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
     private Guid _format;
     private FrameGenerator _generator = new();
 
+    // The receiver publishes the phone capture size here. The virtual camera
+    // exposes the same resolution so HALCON receives the real frame size.
+    internal int OutputWidth { get; private set; } = NUM_IMAGE_COLS;
+    internal int OutputHeight { get; private set; } = NUM_IMAGE_ROWS;
+
     public MediaStream(MediaSource source, uint index)
     {
         try
@@ -24,6 +29,13 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             ArgumentNullException.ThrowIfNull(source);
             _attributes = new MFAttributes(nameof(MediaStream));
             _source = source;
+
+            var (configuredWidth, configuredHeight) = CameraOutputConfig.Read();
+            if (configuredWidth > 0 && configuredHeight > 0)
+            {
+                OutputWidth = configuredWidth;
+                OutputHeight = configuredHeight;
+            }
 
             _attributes.Set(Constants.MF_DEVICESTREAM_STREAM_CATEGORY, Constants.PINNAME_VIDEO_CAPTURE);
             _attributes.Set(Constants.MF_DEVICESTREAM_STREAM_ID, index);
@@ -41,12 +53,12 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
             using var rgbType = new ComObject<IMFMediaType>(rgbObj);
             rgbType.Set(Constants.MF_MT_MAJOR_TYPE, Constants.MFMediaType_Video);
             rgbType.Set(Constants.MF_MT_SUBTYPE, Constants.MFVideoFormat_RGB32);
-            rgbType.SetSize(Constants.MF_MT_FRAME_SIZE, NUM_IMAGE_COLS, NUM_IMAGE_ROWS);
-            rgbType.Set(Constants.MF_MT_DEFAULT_STRIDE, NUM_IMAGE_COLS * 4u);
+            rgbType.SetSize(Constants.MF_MT_FRAME_SIZE, (uint)OutputWidth, (uint)OutputHeight);
+            rgbType.Set(Constants.MF_MT_DEFAULT_STRIDE, (uint)OutputWidth * 4u);
             rgbType.Set(Constants.MF_MT_INTERLACE_MODE, (uint)MFVideoInterlaceMode.MFVideoInterlace_Progressive);
             rgbType.Set(Constants.MF_MT_ALL_SAMPLES_INDEPENDENT, 1u);
             rgbType.SetRatio(Constants.MF_MT_FRAME_RATE, 30, 1);
-            var bitrate = NUM_IMAGE_COLS * 4 * NUM_IMAGE_ROWS * 8 * 30;
+            var bitrate = OutputWidth * 4 * OutputHeight * 8 * 30;
             rgbType.Set(Constants.MF_MT_AVG_BITRATE, (uint)bitrate);
             rgbType.SetRatio(Constants.MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
             mediaTypes[0] = rgbType.Object;
@@ -59,12 +71,12 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                 nv12Type = new ComObject<IMFMediaType>(nv12Obj);
                 nv12Type.Set(Constants.MF_MT_MAJOR_TYPE, Constants.MFMediaType_Video);
                 nv12Type.Set(Constants.MF_MT_SUBTYPE, Constants.MFVideoFormat_NV12);
-                nv12Type.SetSize(Constants.MF_MT_FRAME_SIZE, NUM_IMAGE_COLS, NUM_IMAGE_ROWS);
-                nv12Type.Set(Constants.MF_MT_DEFAULT_STRIDE, (uint)(NUM_IMAGE_COLS * 3 / 2));
+                nv12Type.SetSize(Constants.MF_MT_FRAME_SIZE, (uint)OutputWidth, (uint)OutputHeight);
+                nv12Type.Set(Constants.MF_MT_DEFAULT_STRIDE, (uint)(OutputWidth * 3 / 2));
                 nv12Type.Set(Constants.MF_MT_INTERLACE_MODE, (uint)MFVideoInterlaceMode.MFVideoInterlace_Progressive);
                 nv12Type.Set(Constants.MF_MT_ALL_SAMPLES_INDEPENDENT, 1u);
                 nv12Type.SetRatio(Constants.MF_MT_FRAME_RATE, 30, 1);
-                bitrate = NUM_IMAGE_COLS * 3 * NUM_IMAGE_ROWS * 8 * 30 / 2;
+                bitrate = OutputWidth * 3 * OutputHeight * 8 * 30 / 2;
                 nv12Type.Set(Constants.MF_MT_AVG_BITRATE, (uint)bitrate);
                 nv12Type.SetRatio(Constants.MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
                 mediaTypes[1] = nv12Type.Object;
@@ -105,7 +117,7 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
 
         // at this point, set D3D manager may have not been called
         // so we want to create a D2D1 renter target anyway
-        _generator.EnsureRenderTarget(NUM_IMAGE_COLS, NUM_IMAGE_ROWS).ThrowOnError();
+        _generator.EnsureRenderTarget((uint)OutputWidth, (uint)OutputHeight).ThrowOnError();
 
         queue.Object.QueueEventParamVar((uint)MF_EVENT_TYPE.MEStreamStarted, Guid.Empty, Constants.S_OK, 0).ThrowOnError();
         _state = MF_STREAM_STATE.MF_STREAM_STATE_RUNNING;

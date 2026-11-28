@@ -12,8 +12,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets\Brand\app-icon-master.png" />
-    <Resource Include="Assets\Brand\AntCamera.ico" />
-    <Content Include="Assets\Brand\AntCamera.ico" Link="AntCamera.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Remove="virtual_camera\**\*.cs" />
     <EmbeddedResource Remove="virtual_camera\**\*" />
     <None Remove="virtual_camera\**\*" />
