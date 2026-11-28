@@ -14,11 +14,25 @@
     <Compile Remove="virtual_camera\**\*.cs" />
     <EmbeddedResource Remove="virtual_camera\**\*" />
     <None Remove="virtual_camera\**\*" />
+    <Content Include="virtual_camera\scripts\Install-VirtualCamera.ps1" Link="VirtualCameraScripts\Install-VirtualCamera.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="virtual_camera\scripts\Uninstall-VirtualCamera.ps1" Link="VirtualCameraScripts\Uninstall-VirtualCamera.ps1" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="SIPSorcery" Version="10.0.17" />
     <PackageReference Include="SIPSorcery.VP8" Version="10.0.17" />
     <PackageReference Include="DirectNCore" Version="1.18.0" />
   </ItemGroup>
+
+  <Target Name="PublishVirtualCamera" BeforeTargets="Build" Condition="'$(Configuration)' == 'Release'">
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectDirectory)\virtual_camera\vcam_net_upstream\VCamNetSampleSourceAOT\VCamNetSampleSourceAOT.csproj&quot; -c Release -r win-x64 -p:Platform=x64" />
+  </Target>
+  <Target Name="CopyVirtualCameraPayload" AfterTargets="Build">
+    <ItemGroup>
+      <VirtualCameraPayload Include="$(MSBuildProjectDirectory)\virtual_camera\vcam_net_upstream\VCamNetSampleSourceAOT\bin\x64\Release\net10.0-windows10.0.22621.0\win-x64\publish\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(VirtualCameraPayload)"
+          DestinationFiles="@(VirtualCameraPayload->'$(OutDir)VirtualCameraPayload\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" Condition="'@(VirtualCameraPayload)' != ''" />
+  </Target>
 </Project>
 

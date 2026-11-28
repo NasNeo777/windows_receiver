@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private readonly WebRtcReceiverService _receiver = new();
     private readonly SharedFrameWriter _sharedFrames = new();
     private readonly VirtualCameraService _virtualCamera = new();
+    private readonly VirtualCameraInstallerService _virtualCameraInstaller = new();
     private readonly Dictionary<string, DiscoveredDevice> _byId = [];
     private VideoFrame? _latestFrame;
     private WriteableBitmap? _previewBitmap;
@@ -40,15 +41,69 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
+        UpdateVirtualCameraInstallState();
+        if (!_virtualCameraInstaller.IsInstalled) return;
         try
         {
             await Task.Run(_virtualCamera.Start);
             OperationStatus.Text = "虚拟相机已就绪 · 等待手机连接";
+            VirtualCameraStatus.Text = "已安装 · 运行中";
         }
         catch (Exception error)
         {
-            OperationStatus.Text = $"虚拟相机未安装 · {error.Message}";
+            OperationStatus.Text = $"虚拟相机启动失败 · {error.Message}";
+            VirtualCameraStatus.Text = "已安装 · 启动失败";
         }
+    }
+
+    private async void InstallVirtualCamera_Click(object sender, RoutedEventArgs e)
+    {
+        await RunVirtualCameraSetupAsync(async () =>
+        {
+            VirtualCameraStatus.Text = "等待管理员授权…";
+            await _virtualCameraInstaller.InstallAsync();
+            await Task.Run(_virtualCamera.Start);
+            VirtualCameraStatus.Text = "已安装 · 运行中";
+            OperationStatus.Text = "虚拟相机安装完成，HALCON 可通过 MediaFoundation 枚举。";
+        });
+    }
+
+    private async void UninstallVirtualCamera_Click(object sender, RoutedEventArgs e)
+    {
+        await RunVirtualCameraSetupAsync(async () =>
+        {
+            VirtualCameraStatus.Text = "正在停止并卸载…";
+            _virtualCamera.Dispose();
+            await _virtualCameraInstaller.UninstallAsync();
+            VirtualCameraStatus.Text = "未安装";
+            OperationStatus.Text = "虚拟相机已卸载。";
+        });
+    }
+
+    private async Task RunVirtualCameraSetupAsync(Func<Task> operation)
+    {
+        InstallVirtualCameraButton.IsEnabled = false;
+        UninstallVirtualCameraButton.IsEnabled = false;
+        try
+        {
+            await operation();
+        }
+        catch (Exception error)
+        {
+            OperationStatus.Text = $"虚拟相机操作失败：{error.Message}";
+        }
+        finally
+        {
+            UpdateVirtualCameraInstallState();
+        }
+    }
+
+    private void UpdateVirtualCameraInstallState()
+    {
+        var installed = _virtualCameraInstaller.IsInstalled;
+        VirtualCameraStatus.Text = installed ? "已安装" : "未安装";
+        InstallVirtualCameraButton.IsEnabled = !installed;
+        UninstallVirtualCameraButton.IsEnabled = installed;
     }
 
     private void Discovery_DeviceSeen(object? sender, DiscoveredDevice incoming)

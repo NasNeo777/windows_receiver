@@ -11,20 +11,28 @@ public sealed class VirtualCameraService : IDisposable
     public void Start()
     {
         if (_camera is not null) return;
-        MFFunctions.MFStartup();
-        _mediaFoundationStarted = true;
-        var result = Functions.MFCreateVirtualCamera(
-            __MIDL___MIDL_itf_mfvirtualcamera_0000_0000_0001.MFVirtualCameraType_SoftwareCameraSource,
-            __MIDL___MIDL_itf_mfvirtualcamera_0000_0000_0002.MFVirtualCameraLifetime_Session,
-            __MIDL___MIDL_itf_mfvirtualcamera_0000_0000_0003.MFVirtualCameraAccess_CurrentUser,
-            "Ant Mobile Camera",
-            SourceClsid,
-            null,
-            0,
-            out var camera);
-        result.ThrowOnError();
-        _camera = new ComObject<IMFVirtualCamera>(camera);
-        _camera.Object.Start(null).ThrowOnError();
+        try
+        {
+            MFFunctions.MFStartup();
+            _mediaFoundationStarted = true;
+            var result = Functions.MFCreateVirtualCamera(
+                __MIDL___MIDL_itf_mfvirtualcamera_0000_0000_0001.MFVirtualCameraType_SoftwareCameraSource,
+                __MIDL___MIDL_itf_mfvirtualcamera_0000_0000_0002.MFVirtualCameraLifetime_Session,
+                __MIDL___MIDL_itf_mfvirtualcamera_0000_0000_0003.MFVirtualCameraAccess_CurrentUser,
+                "Ant Mobile Camera",
+                SourceClsid,
+                null,
+                0,
+                out var camera);
+            result.ThrowOnError();
+            _camera = new ComObject<IMFVirtualCamera>(camera);
+            _camera.Object.Start(null).ThrowOnError();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     public void Dispose()

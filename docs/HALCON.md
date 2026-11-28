@@ -1,21 +1,51 @@
-# HALCON 虚拟相机接入
+# HALCON 26.05 虚拟相机接入
 
-首个目标是让 HALCON 通过 DirectShow Image Acquisition Interface 枚举 `Ant Mobile Camera`。
+Windows 端使用 Windows 11 Media Foundation 虚拟相机，而不是旧 DirectShow Filter。当前机器的 HALCON 26.05 已安装 `hAcqMediaFoundation.dll`，可把 `Ant Mobile Camera` 作为标准 RGB 摄像头枚举和采集。
 
-Windows 主程序负责 WebRTC 解码，并把 BGR24 帧写入命名共享内存。DirectShow Source Filter 负责读取最新完整帧、转换输出尺寸并维护稳定的采集时钟。手机断线时，过滤器输出带状态文字的等待帧，不关闭 HALCON 的采集句柄。
+## 构建与安装
 
-## 计划输出格式
+在 `windows_receiver` 目录运行：
 
-| 像素格式 | 分辨率 | 帧率 |
-|---|---:|---:|
-| BGR24 | 640×480 | 30 |
-| BGR24 | 1280×720 | 30 |
-| BGR24 | 1920×1080 | 30 |
+```powershell
+powershell -ExecutionPolicy Bypass -File .\virtual_camera\scripts\Build-VirtualCamera.ps1
+powershell -ExecutionPolicy Bypass -File .\virtual_camera\scripts\Install-VirtualCamera.ps1
+```
 
-## 待确认
+第二条命令会弹出 UAC。安装脚本把自包含 x64 AOT 媒体源复制到 `C:\Program Files\Ant Mobile Camera\Virtual Camera`，注册 COM 源，并配置 `%ProgramData%\Ant Mobile Camera` 共享帧目录权限。
 
-- HALCON 具体版本。
-- 已安装的 DirectShow Image Acquisition Interface 版本。
-- HALCON 进程位数；首版仅构建 x64。
-- 部署电脑的 Windows 版本与代码签名策略。
+虚拟相机采用会话生命周期：启动 Windows 接收端后注册为 `Ant Mobile Camera`，关闭接收端后从设备列表移除。这样卸载程序时不会留下失效设备。
 
+## HDevelop 验证
+
+```hdevelop
+info_framegrabber ('MediaFoundation', 'device', Information, DeviceList)
+* 在 DeviceList 中选择包含 Ant Mobile Camera 的条目
+Device := DeviceList[0]
+open_framegrabber ('MediaFoundation', 0, 0, 0, 0, 0, 0, \
+                   'default', -1, 'default', -1, 'false', \
+                   'default', Device, 0, -1, AcqHandle)
+grab_image_start (AcqHandle, -1)
+while (true)
+    grab_image_async (Image, AcqHandle, -1)
+    dev_display (Image)
+endwhile
+close_framegrabber (AcqHandle)
+```
+
+若电脑还有其他摄像头，不要固定使用 `DeviceList[0]`；应按返回项中的 `unique_name` 或显示名称筛选 `Ant Mobile Camera`。
+
+## 输出约定
+
+- Media Foundation 输出：RGB32，1280×720，30 fps。
+- 手机输入：640×480、1280×720 或 1920×1080 BGR24。
+- 虚拟相机按比例缩放并黑边适配到 1280×720，不拉伸画面。
+- 手机断流时保持虚拟相机句柄有效并输出等待画面。
+- 共享帧文件：`%ProgramData%\Ant Mobile Camera\frame-v1.bin`。
+
+## 卸载
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\virtual_camera\scripts\Uninstall-VirtualCamera.ps1
+```
+
+卸载前关闭 HALCON、Windows 相机和接收端，避免 Frame Server 仍持有媒体源 DLL。
