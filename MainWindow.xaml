@@ -109,7 +109,11 @@
                  RenderOptions.BitmapScalingMode="HighQuality" />
           <StackPanel Margin="11,0,0,0" VerticalAlignment="Center">
             <TextBlock Text="Ant Camera" FontSize="17" FontWeight="SemiBold" />
-            <TextBlock Text="Windows 接收端" Foreground="{StaticResource Muted}" FontSize="12" />
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="Windows 接收端" Foreground="{StaticResource Muted}" FontSize="12" />
+              <TextBlock x:Name="AppVersionText" Text="" Foreground="{StaticResource Muted}"
+                         FontSize="12" Margin="7,0,0,0" />
+            </StackPanel>
           </StackPanel>
         </StackPanel>
         <DockPanel Grid.Row="1" Margin="0,28,0,11" LastChildFill="False">

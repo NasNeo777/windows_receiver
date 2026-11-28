@@ -62,6 +62,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        var version = typeof(MainWindow).Assembly.GetName().Version;
+        AppVersionText.Text = version is null ? "" : $"v{version.Major}.{version.Minor}.{version.Build}";
         _receiver.FrameProcessingFailed += (_, error) =>
             Volatile.Write(ref _frameProcessingError, error.Message);
         _diagnosticsTimer.Tick += (_, _) => UpdateDiagnostics();
