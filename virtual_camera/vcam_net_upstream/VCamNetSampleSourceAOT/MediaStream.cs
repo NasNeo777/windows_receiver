@@ -13,6 +13,7 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
     private IComObject<IMFMediaEventQueue>? _queue;
     private IComObject<IMFStreamDescriptor>? _descriptor;
     private IComObject<IMFVideoSampleAllocatorEx>? _allocator;
+    private LiveSizeMediaTypeHandler? _mediaTypeHandler;
     private MF_STREAM_STATE _state;
     private Guid _format;
     private FrameGenerator _generator = new();
@@ -93,10 +94,21 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                 mediaTypes[1] = nv12Type.Object;
             }
 
+            // The default media type handler lets a consumer pick any size it
+            // likes. HALCON then opens the camera in 4K while the phone sends
+            // a much smaller picture, and every frame has to be scaled on the
+            // way out, which is slow and makes the picture stutter.
+            //
+            // The handler in use offers the size the phone really sends and
+            // nothing else, so the picture always comes in the published size.
+            var handler = new LiveSizeMediaTypeHandler(ResolveOutputSize);
+            DirectN.Extensions.Com.ComObject.WithComInstanceOfType<IMFMediaTypeHandler>(handler, unk =>
+            {
+                mediaTypes[0].SetMediaTypeHandler(unk);
+            }, createIfNeeded: true);
+            _mediaTypeHandler = handler;
+
             Functions.MFCreateStreamDescriptor(index, mediaTypes.Length(), mediaTypes, out var descriptor).ThrowOnError();
-            descriptor.GetMediaTypeHandler(out var obj).ThrowOnError();
-            using var handler = new ComObject<IMFMediaTypeHandler>(obj);
-            handler.Object.SetCurrentMediaType(mediaTypes[0]).ThrowOnError();
             _descriptor = new ComObject<IMFStreamDescriptor>(descriptor);
 
             mediaTypes.Dispose();
@@ -118,7 +130,7 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
     {
         width = 0;
         height = 0;
-        if (type.GetUINT64(Constants.MF_MT_FRAME_SIZE, out var packed).IsFailure) return false;
+        if (type.GetUINT64(Constants.MF_MT_FRAME_SIZE, out var packed).IsError) return false;
         width = (uint)(packed & 0xFFFFFFFF);
         height = (uint)(packed >> 32);
         return width > 0 && height > 0;

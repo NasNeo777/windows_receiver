@@ -18,6 +18,10 @@ internal sealed class SharedFrameReader : IDisposable
     private MemoryMappedFile? _mapping;
     private MemoryMappedViewAccessor? _view;
     private DateTime _lastOpenAttempt;
+
+    // The buffer the frame is read into. The buffer is only ever used by one
+    // read at a time, because the frame is copied out of it before the next
+    // frame is read.
     private byte[] _source = [];
 
     /// <summary>
