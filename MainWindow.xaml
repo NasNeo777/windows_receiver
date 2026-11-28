@@ -280,6 +280,9 @@
                          FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0" />
               <TextBlock Text="视频解码：CPU VP8 · 预览：WPF · 共享帧：BGR24" Foreground="{StaticResource Muted}"
                          FontSize="10" Margin="0,3,0,0" />
+              <Button Content="复制诊断信息" Click="CopyDiagnostics_Click" HorizontalAlignment="Left"
+                      Style="{StaticResource QuietButton}" Margin="0,5,0,0" Padding="8,3"
+                      ToolTip="复制当前帧统计、实际运行路径和虚拟相机最近日志" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
               <TextBlock Text="预览缩放" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0" />

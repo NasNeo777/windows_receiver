@@ -529,7 +529,9 @@ public partial class MediaStream : IMFAttributes, IMFMediaStream2, IMFMediaStrea
                 // negotiated, so it keeps the old size. Telling it that the
                 // format changed makes it renegotiate and pick up the size
                 // the phone really sends.
-                NotifyFormatChangedIfNeeded(queue);
+                // Keep this session's negotiated format. The receiver UI asks
+                // the user to reopen the grabber after a resolution change;
+                // Generate scales incoming frames into the current sample size.
 
                 stage = "generate";
                 if (trace) CaptureDiagnostics.Write($"request={request} stage={stage}");

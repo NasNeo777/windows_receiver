@@ -753,6 +753,33 @@ public partial class MainWindow : Window
         }
     }
 
+    private void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var text = $"Ant Camera {DateTimeOffset.Now:O}\n程序：{AppContext.BaseDirectory}\n{DiagnosticsStatus.Text}\n解码：CPU VP8；预览：WPF；发布：BGR24\n";
+            using var registration = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Classes\CLSID\{570b1532-4fcb-472f-ae37-b5daf86abfd4}\InprocServer32");
+            text += $"虚拟相机：{registration?.GetValue(null)}\n";
+            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Ant Mobile Camera");
+            if (Directory.Exists(directory))
+            {
+                var logs = new DirectoryInfo(directory).GetFiles("capture-*.log")
+                    .OrderByDescending(file => file.LastWriteTimeUtc).Take(2);
+                foreach (var log in logs)
+                {
+                    using var stream = new FileStream(log.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    if (stream.Length > 32768) stream.Seek(-32768, SeekOrigin.End);
+                    using var reader = new StreamReader(stream);
+                    text += $"\n日志：{log.Name}\n{reader.ReadToEnd()}\n";
+                }
+            }
+            Clipboard.SetText(text);
+            OperationStatus.Text = "诊断信息已复制。";
+        }
+        catch (Exception error) { OperationStatus.Text = $"复制诊断失败：{error.Message}"; }
+    }
+
     private void UpdateDiagnostics()
     {
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
