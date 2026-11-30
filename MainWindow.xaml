@@ -118,11 +118,16 @@
         </StackPanel>
         <Grid Grid.Row="1" Margin="0,28,0,11">
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
           <TextBlock Text="附近设备" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
-          <TextBlock x:Name="DiscoveryStatus" Grid.Column="1" Text="正在搜索…" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8,0"
+          <StackPanel Grid.Column="2" Orientation="Horizontal">
+            <Button Content="扫描网段" Click="DiscoverySubnetsButton_Click" Style="{StaticResource QuietButton}"
+                    Padding="9,4" MinHeight="28" AutomationProperties.Name="选择设备扫描网段" />
+            <Button Content="重新扫描" Click="RescanButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0"
+                    Padding="9,4" MinHeight="28" AutomationProperties.Name="重新扫描附近设备" />
+          </StackPanel>
+          <TextBlock x:Name="DiscoveryStatus" Grid.Row="1" Grid.ColumnSpan="3" Text="正在搜索…" VerticalAlignment="Center" Margin="0,7,0,0"
                      Foreground="{StaticResource Muted}" FontSize="12" TextTrimming="CharacterEllipsis" />
-          <Button Grid.Column="2" Content="重新扫描" Click="RescanButton_Click" Style="{StaticResource QuietButton}"
-                  Padding="9,4" MinHeight="28" AutomationProperties.Name="重新扫描附近设备" />
         </Grid>
         <ListBox x:Name="DeviceList" Grid.Row="2" ItemsSource="{Binding Devices}"
                  Background="Transparent" BorderThickness="0" Foreground="#F4F5F3"

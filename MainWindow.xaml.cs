@@ -251,6 +251,21 @@ public partial class MainWindow : Window
         _discovery.Rescan();
     }
 
+    private void DiscoverySubnetsButton_Click(object sender, RoutedEventArgs e)
+    {
+        var settings = _captureSave.Load();
+        var dialog = new DiscoverySettingsDialog(settings) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        var updated = settings with
+        {
+            SelectedDiscoverySubnets = dialog.SelectedDiscoverySubnets,
+        };
+        _captureSave.Save(updated);
+        _discovery.SetAdditionalTargets(updated.DiscoveryTargets, out _);
+        _discovery.SetSelectedSubnets(updated.SelectedDiscoverySubnets);
+        _discovery.Rescan();
+    }
+
     private static void UpdateDiscoveredDevice(DiscoveredDevice existing, DiscoveredDevice incoming)
     {
         // Do not replace a real UDP identity with the generic health-probe

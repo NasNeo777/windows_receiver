@@ -438,6 +438,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             var targets = ParseOnlineTailscaleIpv4Peers(output);
             _tailscaleTargets.Clear();
             _tailscaleTargets.UnionWith(targets);
+            PublishTailscaleMobileCandidates(output);
             DiscoveryActivity?.Invoke(this, targets.Count > 0
                 ? $"已读取 {targets.Count} 个 Tailscale 在线地址"
                 : "Tailscale 当前没有在线地址");
@@ -481,6 +482,42 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             }
         }
         return result;
+    }
+
+    private void PublishTailscaleMobileCandidates(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("Peer", out var peers) || peers.ValueKind != JsonValueKind.Object)
+            return;
+        foreach (var peer in peers.EnumerateObject())
+        {
+            var value = peer.Value;
+            if (!value.TryGetProperty("Online", out var online) || online.ValueKind != JsonValueKind.True)
+                continue;
+            var platform = value.TryGetProperty("OS", out var os) ? os.GetString() ?? "mobile" : "mobile";
+            if (platform != "iOS" && !platform.Equals("android", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var name = value.TryGetProperty("HostName", out var hostName) ? hostName.GetString() : null;
+            if (!value.TryGetProperty("TailscaleIPs", out var addresses) || addresses.ValueKind != JsonValueKind.Array)
+                continue;
+            foreach (var item in addresses.EnumerateArray())
+            {
+                if (item.GetString() is not { } text || !IPAddress.TryParse(text, out var address) ||
+                    address.AddressFamily != AddressFamily.InterNetwork)
+                    continue;
+                DeviceSeen?.Invoke(this, new DiscoveredDevice
+                {
+                    Id = $"vpn-candidate:{address}",
+                    Name = string.IsNullOrWhiteSpace(name) ? $"VPN 手机 {address}" : name,
+                    Platform = $"{platform} · VPN 候选",
+                    Address = address.ToString(),
+                    ControlPort = ProtocolConstants.ControlPort,
+                    Capabilities = ["candidate"],
+                    LastSeen = DateTimeOffset.UtcNow,
+                    IsOnline = true,
+                });
+            }
+        }
     }
 
     internal static bool TryParseAdditionalTargets(
