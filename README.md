@@ -17,6 +17,8 @@ Windows 11 · WPF · WebRTC · Media Foundation · HALCON
 
 ---
 
+> 配套项目：[Ant Camera · 手机采集端](https://github.com/NasNeo777/mobile_sender) — 使用 Android / iOS 摄像头采集画面并通过局域网低延迟推流。
+
 Ant Camera Windows 接收端是一座连接手机摄像头与桌面视觉工作流的桥梁。它会自动发现同一局域网内的手机，接收低延迟视频，在一块简洁的控制台中完成预览、遥控、保存和诊断，并通过虚拟相机把真实采集尺寸发布给 HALCON。
 
 ![Ant Camera Windows 主界面](../artifacts/ui-preview/main-1600x1000.png)
