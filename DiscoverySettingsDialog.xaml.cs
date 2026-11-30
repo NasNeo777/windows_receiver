@@ -12,10 +12,12 @@ public partial class DiscoverySettingsDialog : Window
     {
         InitializeComponent();
         _selectedValue = settings.SelectedDiscoverySubnets;
+        AdditionalTargetsBox.Text = settings.DiscoveryTargets;
         BuildSubnetChoices();
     }
 
     public string SelectedDiscoverySubnets { get; private set; } = "*";
+    public string DiscoveryTargets { get; private set; } = "";
 
     private void BuildSubnetChoices()
     {
@@ -63,6 +65,14 @@ public partial class DiscoverySettingsDialog : Window
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
+        var targets = AdditionalTargetsBox.Text.Trim();
+        if (!DeviceDiscoveryService.TryParseAdditionalTargets(targets, out _, out var error))
+        {
+            ValidationMessage.Text = error;
+            ValidationMessage.Visibility = Visibility.Visible;
+            return;
+        }
+        DiscoveryTargets = targets;
         SelectedDiscoverySubnets = string.Join(';', SelectedCidrs());
         if (SelectedDiscoverySubnets.Length == 0) SelectedDiscoverySubnets = "(none)";
         DialogResult = true;

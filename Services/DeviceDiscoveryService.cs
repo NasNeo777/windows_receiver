@@ -184,6 +184,13 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             }
         }
 
+        // LocalSend-style discovery: send the same announcement from every
+        // active interface. Unlike a limited broadcast, multicast does not
+        // depend on guessing the adapter's subnet and works on VPNs/virtual
+        // switches that support group traffic. Replies return to the per-
+        // interface socket and are published through the normal parser.
+        await AnnounceMulticastOnAllInterfacesAsync(request, cancellationToken);
+
         // UDP is commonly filtered by iOS VPN paths and routed overlays even
         // when the phone's TCP service is reachable. Probe the lightweight
         // health endpoint as a fallback so a usable device still appears.
@@ -194,6 +201,48 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             await ProbeControlEndpointsAsync(additionalTargets, TimeSpan.FromSeconds(5), cancellationToken, attempts: 2);
             await ProbeControlEndpointsAsync(subnetTargets.Take(32), TimeSpan.FromMilliseconds(350), cancellationToken);
         }
+    }
+
+    private async Task AnnounceMulticastOnAllInterfacesAsync(
+        byte[] request,
+        CancellationToken cancellationToken)
+    {
+        var localAddresses = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Where(adapter => adapter.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up &&
+                              adapter.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+            .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
+            .Select(unicast => unicast.Address)
+            .Where(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address))
+            .Distinct()
+            .ToArray();
+
+        await Parallel.ForEachAsync(
+            localAddresses,
+            new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = 8 },
+            async (localAddress, token) =>
+            {
+                try
+                {
+                    using var socket = new UdpClient(new IPEndPoint(localAddress, 0));
+                    socket.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastTimeToLive, 1);
+                    await socket.SendAsync(
+                        request,
+                        new IPEndPoint(IPAddress.Parse(ProtocolConstants.DiscoveryMulticastAddress), ProtocolConstants.DiscoveryPort),
+                        token);
+
+                    using var responseTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    responseTimeout.CancelAfter(TimeSpan.FromMilliseconds(450));
+                    while (!responseTimeout.IsCancellationRequested)
+                    {
+                        try { TryPublish(await socket.ReceiveAsync(responseTimeout.Token)); }
+                        catch (OperationCanceledException) when (!token.IsCancellationRequested) { break; }
+                    }
+                }
+                catch (SocketException)
+                {
+                    // Some tunnel adapters deliberately reject multicast.
+                }
+            });
     }
 
     private async Task ProbeControlEndpointsAsync(
@@ -325,7 +374,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 var scanMask = scanPrefix == 0 ? 0u : uint.MaxValue << hostBits;
                 var network = localValue & scanMask;
                 var cidr = $"{FromUInt32(network)}/{scanPrefix}";
-                if (selectedSubnets is not null && !selectedSubnets.Contains(cidr)) continue;
+                if (!IsSelectedSubnet(selectedSubnets, cidr, unicast.Address)) continue;
                 var broadcast = network | ~scanMask;
                 for (uint offset = 1; offset + 1 < hostCount; offset++)
                 {
@@ -370,6 +419,28 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                (bytes[0] == 192 && bytes[1] == 168) ||
                (bytes[0] == 100 && bytes[1] is >= 64 and <= 127) ||
                (bytes[0] == 169 && bytes[1] == 254);
+    }
+
+    internal static bool IsSelectedSubnet(
+        IReadOnlySet<string>? selectedSubnets,
+        string scanCidr,
+        IPAddress localAddress)
+    {
+        if (selectedSubnets is null || selectedSubnets.Contains(scanCidr)) return true;
+        var localValue = ToUInt32(localAddress.GetAddressBytes());
+        foreach (var selected in selectedSubnets)
+        {
+            var parts = selected.Split('/', 2);
+            if (parts.Length != 2 ||
+                !IPAddress.TryParse(parts[0], out var selectedAddress) ||
+                selectedAddress.AddressFamily != AddressFamily.InterNetwork ||
+                !int.TryParse(parts[1], out var prefix) || prefix is < 0 or > 32)
+                continue;
+            var hostBits = 32 - prefix;
+            var mask = hostBits == 32 ? 0u : uint.MaxValue << hostBits;
+            if ((localValue & mask) == (ToUInt32(selectedAddress.GetAddressBytes()) & mask)) return true;
+        }
+        return false;
     }
 
     private static uint ToUInt32(byte[] bytes) =>
@@ -596,7 +667,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 var scanHostBits = 32 - scanPrefix;
                 var scanNetwork = ToUInt32(addressBytes) & (uint.MaxValue << scanHostBits);
                 var cidr = $"{FromUInt32(scanNetwork)}/{scanPrefix}";
-                if (selectedSubnets is not null && !selectedSubnets.Contains(cidr)) continue;
+                if (!IsSelectedSubnet(selectedSubnets, cidr, unicast.Address)) continue;
                 var broadcastBytes = new byte[4];
                 for (var index = 0; index < broadcastBytes.Length; index++)
                     broadcastBytes[index] = (byte)(addressBytes[index] | ~maskBytes[index]);

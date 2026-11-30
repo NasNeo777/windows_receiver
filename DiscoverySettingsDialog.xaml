@@ -24,7 +24,7 @@
     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
     <StackPanel>
       <TextBlock Text="选择扫描网段" FontSize="24" FontWeight="SemiBold" />
-      <TextBlock Text="仅扫描勾选的物理网卡、VPN 和虚拟网卡来源。" Foreground="{StaticResource Muted}" Margin="0,6,0,16" TextWrapping="Wrap" />
+      <TextBlock Text="自动通过所有物理网卡、VPN 和虚拟网卡发现设备；勾选项仅限制主动地址扫描。" Foreground="{StaticResource Muted}" Margin="0,6,0,16" TextWrapping="Wrap" />
     </StackPanel>
     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
       <StackPanel>
@@ -37,6 +37,11 @@
           <Button Content="全不选" Click="ClearAll_Click" Margin="8,0,0,0" />
           <Button Content="刷新网卡" Click="RefreshAdapters_Click" Margin="8,0,0,0" />
         </StackPanel>
+        <TextBlock Text="远端地址或小网段（可选）" FontWeight="SemiBold" Margin="0,20,0,7" />
+        <TextBox x:Name="AdditionalTargetsBox" AcceptsReturn="True" MinHeight="70" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" />
+        <TextBlock Text="多个 IPv4 或 /24–/32 用空格、逗号或换行分隔，适用于任何不转发多播的路由型 VPN。"
+                   Foreground="{StaticResource Muted}" Margin="0,7,0,0" TextWrapping="Wrap" />
+        <TextBlock x:Name="ValidationMessage" Foreground="#FF9099" Margin="0,7,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
       </StackPanel>
     </ScrollViewer>
     <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">

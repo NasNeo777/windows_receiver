@@ -258,6 +258,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog() != true) return;
         var updated = settings with
         {
+            DiscoveryTargets = dialog.DiscoveryTargets,
             SelectedDiscoverySubnets = dialog.SelectedDiscoverySubnets,
         };
         _captureSave.Save(updated);
