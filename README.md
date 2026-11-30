@@ -19,7 +19,7 @@ Windows 11 · WPF · WebRTC · Media Foundation · HALCON
 
 > 配套项目：[Ant Camera · 手机采集端](https://github.com/NasNeo777/mobile_sender) — 使用 Android / iOS 摄像头采集画面并通过局域网低延迟推流。
 
-Ant Camera Windows 接收端是一座连接手机摄像头与桌面视觉工作流的桥梁。它会自动发现同一局域网内的手机，接收低延迟视频，在一块简洁的控制台中完成预览、遥控、保存和诊断，并通过虚拟相机把真实采集尺寸发布给 HALCON。
+Ant Camera Windows 接收端是一座连接手机摄像头与桌面视觉工作流的桥梁。它会自动发现同一局域网或可互通私有网络内的手机，接收低延迟视频，在一块简洁的控制台中完成预览、遥控、保存和诊断，并通过虚拟相机把真实采集尺寸发布给 HALCON。
 
 ![Ant Camera Windows 主界面](docs/images/main-1600x1000.png)
 
@@ -29,7 +29,7 @@ Ant Camera Windows 接收端是一座连接手机摄像头与桌面视觉工作�
 
 | 能力 | 体验 |
 |---|---|
-| **附近设备自动发现** | 同一局域网内的 Android / iOS 手机会自动出现在设备列表 |
+| **附近设备自动发现** | 支持局域网广播、私有子网单播以及 Tailscale 在线节点发现 |
 | **低延迟实时预览** | WebRTC / VP8 收流，显示采集、解码与界面预览的真实状态 |
 | **一站式遥控** | 切镜头、补光、横竖屏、分辨率、重新对焦与拍照集中在主界面 |
 | **原尺寸画面保存** | 一键保存当前接收帧为 PNG，目录与全局快捷键均可配置 |
@@ -73,7 +73,7 @@ Android / iOS 摄像头
 
 - Windows 11 x64；
 - .NET 10 SDK；
-- 手机与电脑处于同一局域网；
+- 手机与电脑处于同一局域网，或位于可互通的私有网络 / VPN；
 - 构建虚拟相机时需要 Visual Studio 的“使用 C++ 的桌面开发”工作负载；
 - HALCON 接入需安装 HALCON 26.05 x64 与 MediaFoundation Image Acquisition Interface。
 
@@ -89,7 +89,7 @@ dotnet run --project .\windows_receiver\Ant.MobileCamera.Receiver.csproj
 然后：
 
 1. 在手机上启动 Ant Camera 手机采集端；
-2. 确认手机与电脑连接到同一局域网；
+2. 确认手机与电脑连接到同一局域网，或位于可互通的私有网络 / VPN；
 3. 在左侧“附近设备”中选择手机并连接；
 4. 等待首帧出现，即可预览、控制或保存画面。
 

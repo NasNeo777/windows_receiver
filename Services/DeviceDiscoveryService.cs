@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -14,8 +16,13 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     // adapters/subnets with no listener, so that signal must not kill receive.
     private const int SioUdpConnReset = -1744830452;
     private readonly CancellationTokenSource _stopping = new();
+    private readonly List<IPAddress> _subnetTargets = [];
+    private readonly HashSet<IPAddress> _tailscaleTargets = [];
     private UdpClient? _client;
     private Task? _runTask;
+    private int _nextSubnetTarget;
+    private DateTimeOffset _nextSubnetRefresh = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextTailscaleRefresh = DateTimeOffset.MinValue;
 
     public event EventHandler<DiscoveredDevice>? DeviceSeen;
 
@@ -77,6 +84,11 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         // the adapter that can actually reach the phone.
         var broadcasts = GetBroadcastAddresses();
         broadcasts.Add(IPAddress.Broadcast);
+        await RefreshTailscaleTargetsAsync(cancellationToken);
+        broadcasts.UnionWith(_tailscaleTargets);
+        RefreshSubnetTargets();
+        foreach (var address in TakeNextSubnetTargets(128))
+            broadcasts.Add(address);
         foreach (var address in broadcasts)
         {
             try
@@ -91,6 +103,205 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 // One unavailable adapter must not stop discovery on the rest.
             }
         }
+    }
+
+    /// <summary>
+    /// Some VPNs, virtual adapters and phone hotspots expose a normal IPv4
+    /// subnet but do not carry directed broadcasts. Probe those local subnets
+    /// with bounded, round-robin unicast discovery as a protocol-independent
+    /// fallback. At most one /24-sized slice is considered per local address,
+    /// so a /8 or /10 adapter can never trigger an enormous network scan.
+    /// </summary>
+    private void RefreshSubnetTargets()
+    {
+        if (DateTimeOffset.UtcNow < _nextSubnetRefresh) return;
+        _nextSubnetRefresh = DateTimeOffset.UtcNow.AddSeconds(30);
+
+        var targets = GetLocalSubnetUnicastTargets();
+        _subnetTargets.Clear();
+        _subnetTargets.AddRange(targets);
+        if (_nextSubnetTarget >= _subnetTargets.Count) _nextSubnetTarget = 0;
+    }
+
+    private IEnumerable<IPAddress> TakeNextSubnetTargets(int maximum)
+    {
+        var count = Math.Min(maximum, _subnetTargets.Count);
+        for (var index = 0; index < count; index++)
+        {
+            if (_nextSubnetTarget >= _subnetTargets.Count) _nextSubnetTarget = 0;
+            yield return _subnetTargets[_nextSubnetTarget++];
+        }
+    }
+
+    internal static HashSet<IPAddress> GetLocalSubnetUnicastTargets()
+    {
+        var result = new HashSet<IPAddress>();
+        foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                adapter.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                continue;
+
+            foreach (var unicast in adapter.GetIPProperties().UnicastAddresses)
+            {
+                if (unicast.Address.AddressFamily != AddressFamily.InterNetwork ||
+                    unicast.IPv4Mask is null ||
+                    IPAddress.IsLoopback(unicast.Address) ||
+                    !IsPrivateOrSharedIpv4(unicast.Address))
+                    continue;
+
+                var local = unicast.Address.GetAddressBytes();
+                var mask = unicast.IPv4Mask.GetAddressBytes();
+                var prefixLength = mask.Sum(value => System.Numerics.BitOperations.PopCount(value));
+
+                // Scan the real subnet when it is /24 or smaller. For a broad
+                // corporate/VPN range, only scan the local /24 slice.
+                var scanPrefix = Math.Max(prefixLength, 24);
+                var hostBits = 32 - scanPrefix;
+                var hostCount = 1 << hostBits;
+                var localValue = ToUInt32(local);
+                var scanMask = scanPrefix == 0 ? 0u : uint.MaxValue << hostBits;
+                var network = localValue & scanMask;
+                var broadcast = network | ~scanMask;
+                for (uint offset = 1; offset + 1 < hostCount; offset++)
+                {
+                    var candidate = network + offset;
+                    if (candidate == localValue || candidate == broadcast) continue;
+                    result.Add(FromUInt32(candidate));
+                }
+            }
+        }
+        return result;
+    }
+
+    private static bool IsPrivateOrSharedIpv4(IPAddress address)
+    {
+        var bytes = address.GetAddressBytes();
+        return bytes[0] == 10 ||
+               (bytes[0] == 172 && bytes[1] is >= 16 and <= 31) ||
+               (bytes[0] == 192 && bytes[1] == 168) ||
+               (bytes[0] == 100 && bytes[1] is >= 64 and <= 127) ||
+               (bytes[0] == 169 && bytes[1] == 254);
+    }
+
+    private static uint ToUInt32(byte[] bytes) =>
+        ((uint)bytes[0] << 24) | ((uint)bytes[1] << 16) | ((uint)bytes[2] << 8) | bytes[3];
+
+    private static IPAddress FromUInt32(uint value) => new(
+    [
+        (byte)(value >> 24),
+        (byte)(value >> 16),
+        (byte)(value >> 8),
+        (byte)value,
+    ]);
+
+    /// <summary>
+    /// Tailscale is a routed network and deliberately does not forward IPv4
+    /// broadcasts. Ask the local Tailscale client for online peers and send the
+    /// existing discovery packet to each peer as unicast instead. The phone can
+    /// therefore keep using the same discovery listener and response format.
+    /// </summary>
+    private async Task RefreshTailscaleTargetsAsync(CancellationToken cancellationToken)
+    {
+        if (DateTimeOffset.UtcNow < _nextTailscaleRefresh) return;
+        _nextTailscaleRefresh = DateTimeOffset.UtcNow.AddSeconds(10);
+
+        var executable = FindTailscaleExecutable();
+        if (executable is null)
+        {
+            _tailscaleTargets.Clear();
+            return;
+        }
+
+        try
+        {
+            var startInfo = new ProcessStartInfo(executable)
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            startInfo.ArgumentList.Add("status");
+            startInfo.ArgumentList.Add("--json");
+
+            using var process = Process.Start(startInfo);
+            if (process is null) return;
+
+            var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+            var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { }
+                return;
+            }
+
+            var output = await outputTask;
+            _ = await errorTask;
+            if (process.ExitCode != 0) return;
+
+            var targets = ParseOnlineTailscaleIpv4Peers(output);
+            _tailscaleTargets.Clear();
+            _tailscaleTargets.UnionWith(targets);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error) when (
+            error is InvalidOperationException or IOException or JsonException or System.ComponentModel.Win32Exception)
+        {
+            // Tailscale is optional. Local-network discovery must continue even
+            // when its client is missing, signed out, upgrading, or unavailable.
+            _tailscaleTargets.Clear();
+        }
+    }
+
+    internal static HashSet<IPAddress> ParseOnlineTailscaleIpv4Peers(string json)
+    {
+        var result = new HashSet<IPAddress>();
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("Peer", out var peers) ||
+            peers.ValueKind != JsonValueKind.Object)
+            return result;
+
+        foreach (var peer in peers.EnumerateObject())
+        {
+            var value = peer.Value;
+            if (!value.TryGetProperty("Online", out var online) ||
+                online.ValueKind != JsonValueKind.True ||
+                !value.TryGetProperty("TailscaleIPs", out var addresses) ||
+                addresses.ValueKind != JsonValueKind.Array)
+                continue;
+
+            foreach (var item in addresses.EnumerateArray())
+            {
+                if (item.GetString() is { } text &&
+                    IPAddress.TryParse(text, out var address) &&
+                    address.AddressFamily == AddressFamily.InterNetwork)
+                    result.Add(address);
+            }
+        }
+        return result;
+    }
+
+    private static string? FindTailscaleExecutable()
+    {
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string[] candidates =
+        [
+            Path.Combine(programFiles, "Tailscale", "tailscale.exe"),
+            Path.Combine(localAppData, "Tailscale", "tailscale.exe"),
+        ];
+        return candidates.FirstOrDefault(File.Exists) ?? "tailscale";
     }
 
     private static HashSet<IPAddress> GetBroadcastAddresses()
