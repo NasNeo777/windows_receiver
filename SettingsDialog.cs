@@ -18,9 +18,41 @@ public sealed partial class SettingsDialog : Window
         _allowMultiple.IsChecked = settings.AllowMultipleInstances;
         _preferGpu.IsChecked = settings.PreferGpuDecoding;
         _gpuPathBox.Text = settings.GpuDecoderExecutable ?? "";
+        _discoveryTargetsBox.Text = settings.DiscoveryTargets;
+        BuildSubnetChoices(settings.SelectedDiscoverySubnets);
     }
 
     public AppSettings Result { get; private set; } = CaptureSaveService.Default();
+
+    private void BuildSubnetChoices(string selectedValue)
+    {
+        var allSelected = string.IsNullOrWhiteSpace(selectedValue) || selectedValue == "*";
+        var selected = selectedValue.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var options = DeviceDiscoveryService.GetLocalPrivateSubnetOptions();
+        if (options.Count == 0)
+        {
+            _subnetPanel.Children.Add(new TextBlock { Text = "当前没有检测到可扫描的私有 IPv4 网段", Foreground = System.Windows.Media.Brushes.Gray });
+            return;
+        }
+        foreach (var option in options)
+        {
+            _subnetPanel.Children.Add(new CheckBox
+            {
+                Content = $"{option.Cidr}  ·  {option.AdapterName}  ·  本机 {option.LocalAddress}",
+                Tag = option.Cidr,
+                IsChecked = allSelected || selected.Contains(option.Cidr),
+                Margin = new Thickness(0, 3, 0, 3),
+            });
+        }
+    }
+
+    private void SelectAllSubnets_Click(object sender, RoutedEventArgs e) => SetAllSubnets(true);
+    private void ClearAllSubnets_Click(object sender, RoutedEventArgs e) => SetAllSubnets(false);
+
+    private void SetAllSubnets(bool selected)
+    {
+        foreach (var checkBox in _subnetPanel.Children.OfType<CheckBox>()) checkBox.IsChecked = selected;
+    }
 
     private void BrowseGpuDecoder(object sender, RoutedEventArgs e)
     {
@@ -77,8 +109,19 @@ public sealed partial class SettingsDialog : Window
             ShowValidation("FFmpeg 路径不存在，请重新选择或留空自动查找。");
             return;
         }
+        if (!DeviceDiscoveryService.TryParseAdditionalTargets(_discoveryTargetsBox.Text, out _, out var discoveryError))
+        {
+            ShowValidation(discoveryError ?? "额外扫描地址格式无效。");
+            return;
+        }
+        var selectedSubnets = string.Join(';', _subnetPanel.Children.OfType<CheckBox>()
+            .Where(checkBox => checkBox.IsChecked == true)
+            .Select(checkBox => checkBox.Tag as string)
+            .Where(value => !string.IsNullOrWhiteSpace(value)));
+        if (selectedSubnets.Length == 0) selectedSubnets = "(none)";
         Result = new AppSettings(directory, _saveHotkeyBox.Text.Trim(), _orientationHotkeyBox.Text.Trim(),
-            _allowMultiple.IsChecked == true, _preferGpu.IsChecked == true, gpuPath.Length == 0 ? null : gpuPath);
+            _allowMultiple.IsChecked == true, _preferGpu.IsChecked == true, gpuPath.Length == 0 ? null : gpuPath,
+            _discoveryTargetsBox.Text.Trim(), selectedSubnets);
         DialogResult = true;
     }
 }

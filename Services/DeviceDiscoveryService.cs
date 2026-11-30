@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -10,6 +11,8 @@ using Ant.MobileCamera.Receiver.Protocol;
 
 namespace Ant.MobileCamera.Receiver.Services;
 
+public sealed record DiscoverySubnetOption(string Cidr, string AdapterName, string LocalAddress);
+
 public sealed class DeviceDiscoveryService : IAsyncDisposable
 {
     // Windows reports an ICMP "port unreachable" received by an unconnected
@@ -20,15 +23,53 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     private readonly HttpClient _healthClient = CreateHealthClient();
     private readonly List<IPAddress> _subnetTargets = [];
     private readonly HashSet<IPAddress> _tailscaleTargets = [];
-    private readonly HashSet<IPAddress> _udpDiscoveredAddresses = [];
+    private readonly HashSet<IPAddress> _additionalTargets = [];
+    private readonly ConcurrentDictionary<IPAddress, byte> _udpDiscoveredAddresses = new();
+    private HashSet<string>? _selectedSubnets;
     private UdpClient? _client;
     private Task? _runTask;
     private int _nextSubnetTarget;
     private DateTimeOffset _nextControlProbe = DateTimeOffset.MinValue;
     private DateTimeOffset _nextSubnetRefresh = DateTimeOffset.MinValue;
     private DateTimeOffset _nextTailscaleRefresh = DateTimeOffset.MinValue;
+    private readonly object _scanDelayGate = new();
+    private CancellationTokenSource? _scanDelayInterrupt;
+    private int _rescanRequested;
 
     public event EventHandler<DiscoveredDevice>? DeviceSeen;
+    public event EventHandler<Exception>? DiscoveryFailed;
+    public event EventHandler<string>? DiscoveryActivity;
+
+    public bool SetAdditionalTargets(string value, out string? error)
+    {
+        if (!TryParseAdditionalTargets(value, out var targets, out error)) return false;
+        lock (_additionalTargets)
+        {
+            _additionalTargets.Clear();
+            _additionalTargets.UnionWith(targets);
+        }
+        return true;
+    }
+
+    public void SetSelectedSubnets(string value)
+    {
+        var selected = value.Split([',', ';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        _selectedSubnets = selected.Contains("*")
+            ? null
+            : new HashSet<string>(selected.Where(item => item != "(none)"), StringComparer.OrdinalIgnoreCase);
+        _nextSubnetRefresh = DateTimeOffset.MinValue;
+    }
+
+    public void Rescan()
+    {
+        _nextControlProbe = DateTimeOffset.MinValue;
+        _nextSubnetRefresh = DateTimeOffset.MinValue;
+        _nextTailscaleRefresh = DateTimeOffset.MinValue;
+        _nextSubnetTarget = 0;
+        Interlocked.Exchange(ref _rescanRequested, 1);
+        lock (_scanDelayGate) _scanDelayInterrupt?.Cancel();
+        DiscoveryActivity?.Invoke(this, "正在重新扫描…");
+    }
 
     public void Start()
     {
@@ -49,7 +90,19 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 // unsupported IOControl call does not make discovery unusable.
             }
         }
-        _runTask = RunAsync(_stopping.Token);
+        _runTask = RunObservedAsync(_stopping.Token);
+    }
+
+    private async Task RunObservedAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await RunAsync(cancellationToken);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+        {
+            DiscoveryFailed?.Invoke(this, error);
+        }
     }
 
     private async Task RunAsync(CancellationToken cancellationToken)
@@ -57,12 +110,31 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         var receiveTask = ReceiveLoopAsync(cancellationToken);
         try
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
             do
             {
+                Interlocked.Exchange(ref _rescanRequested, 0);
                 await BroadcastAsync(cancellationToken);
+                if (Interlocked.Exchange(ref _rescanRequested, 0) != 0) continue;
+
+                using var delayInterrupt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                lock (_scanDelayGate) _scanDelayInterrupt = delayInterrupt;
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2), delayInterrupt.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // The user requested an immediate rescan.
+                }
+                finally
+                {
+                    lock (_scanDelayGate)
+                    {
+                        if (ReferenceEquals(_scanDelayInterrupt, delayInterrupt)) _scanDelayInterrupt = null;
+                    }
+                }
             }
-            while (await timer.WaitForNextTickAsync(cancellationToken));
+            while (!cancellationToken.IsCancellationRequested);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -86,10 +158,13 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         // Ethernet and Wi-Fi adapters coexist. Send to every active IPv4
         // subnet's directed broadcast as well, so the packet leaves through
         // the adapter that can actually reach the phone.
-        var broadcasts = GetBroadcastAddresses();
-        broadcasts.Add(IPAddress.Broadcast);
+        var broadcasts = GetBroadcastAddresses(_selectedSubnets);
+        if (_selectedSubnets is null) broadcasts.Add(IPAddress.Broadcast);
         await RefreshTailscaleTargetsAsync(cancellationToken);
         broadcasts.UnionWith(_tailscaleTargets);
+        IPAddress[] additionalTargets;
+        lock (_additionalTargets) additionalTargets = _additionalTargets.ToArray();
+        broadcasts.UnionWith(additionalTargets);
         RefreshSubnetTargets();
         var subnetTargets = TakeNextSubnetTargets(128).ToArray();
         foreach (var address in subnetTargets)
@@ -115,7 +190,8 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         if (DateTimeOffset.UtcNow >= _nextControlProbe)
         {
             _nextControlProbe = DateTimeOffset.UtcNow.AddSeconds(10);
-            await ProbeControlEndpointsAsync(_tailscaleTargets, TimeSpan.FromSeconds(3), cancellationToken);
+            await ProbeControlEndpointsAsync(_tailscaleTargets, TimeSpan.FromSeconds(8), cancellationToken, attempts: 2);
+            await ProbeControlEndpointsAsync(additionalTargets, TimeSpan.FromSeconds(5), cancellationToken, attempts: 2);
             await ProbeControlEndpointsAsync(subnetTargets.Take(32), TimeSpan.FromMilliseconds(350), cancellationToken);
         }
     }
@@ -123,50 +199,60 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     private async Task ProbeControlEndpointsAsync(
         IEnumerable<IPAddress> addresses,
         TimeSpan timeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int attempts = 1)
     {
         var candidates = addresses
-            .Where(address => !_udpDiscoveredAddresses.Contains(address))
+            .Where(address => !_udpDiscoveredAddresses.ContainsKey(address))
             .Distinct()
             .ToArray();
+        if (candidates.Length > 0)
+            DiscoveryActivity?.Invoke(this, $"正在验证 {candidates.Length} 个内网地址…");
         await Parallel.ForEachAsync(
             candidates,
             new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = 16 },
             async (address, token) =>
             {
-                try
+                for (var attempt = 1; attempt <= attempts; attempt++)
                 {
-                    using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    requestTimeout.CancelAfter(timeout);
-                    var uri = new UriBuilder(Uri.UriSchemeHttp, address.ToString(), ProtocolConstants.ControlPort, "health").Uri;
-                    using var response = await _healthClient.GetAsync(uri, requestTimeout.Token);
-                    if (!response.IsSuccessStatusCode) return;
-                    await using var stream = await response.Content.ReadAsStreamAsync(requestTimeout.Token);
-                    using var json = await JsonDocument.ParseAsync(stream, cancellationToken: requestTimeout.Token);
-                    var root = json.RootElement;
-                    if (!root.TryGetProperty("status", out var status) || status.GetString() != "ok" ||
-                        !root.TryGetProperty("protocolVersion", out var version) || version.GetString() != ProtocolConstants.Version)
-                        return;
-
-                    DeviceSeen?.Invoke(this, new DiscoveredDevice
+                    try
                     {
-                        Id = $"endpoint:{address}",
-                        Name = $"内网手机 {address}",
-                        Platform = "Android / iOS",
-                        Address = address.ToString(),
-                        ControlPort = ProtocolConstants.ControlPort,
-                        Capabilities = ["control", "webrtc-vp8"],
-                        LastSeen = DateTimeOffset.UtcNow,
-                        IsOnline = true,
-                    });
-                }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested)
-                {
-                    // This address does not expose Ant Camera within the probe timeout.
-                }
-                catch (Exception error) when (error is HttpRequestException or JsonException or IOException)
-                {
-                    // An unrelated host or a closed port is an expected scan result.
+                        using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        requestTimeout.CancelAfter(timeout);
+                        var uri = new UriBuilder(Uri.UriSchemeHttp, address.ToString(), ProtocolConstants.ControlPort, "health").Uri;
+                        using var response = await _healthClient.GetAsync(uri, requestTimeout.Token);
+                        if (!response.IsSuccessStatusCode) return;
+                        await using var stream = await response.Content.ReadAsStreamAsync(requestTimeout.Token);
+                        using var json = await JsonDocument.ParseAsync(stream, cancellationToken: requestTimeout.Token);
+                        var root = json.RootElement;
+                        if (!root.TryGetProperty("status", out var status) || status.GetString() != "ok" ||
+                            !root.TryGetProperty("protocolVersion", out var version) || version.GetString() != ProtocolConstants.Version)
+                            return;
+
+                        DiscoveryActivity?.Invoke(this, $"已验证 Ant Camera：{address}");
+                        DeviceSeen?.Invoke(this, new DiscoveredDevice
+                        {
+                            Id = $"endpoint:{address}",
+                            Name = $"内网手机 {address}",
+                            Platform = "Android / iOS",
+                            Address = address.ToString(),
+                            ControlPort = ProtocolConstants.ControlPort,
+                            Capabilities = ["control", "webrtc-vp8"],
+                            LastSeen = DateTimeOffset.UtcNow,
+                            IsOnline = true,
+                        });
+                        return;
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        if (attempt == attempts && attempts > 1)
+                            DiscoveryActivity?.Invoke(this, $"内网地址响应超时：{address}");
+                    }
+                    catch (Exception error) when (error is HttpRequestException or JsonException or IOException)
+                    {
+                        if (attempt == attempts && attempts > 1)
+                            DiscoveryActivity?.Invoke(this, $"内网地址不可用：{address}");
+                    }
                 }
             });
     }
@@ -193,7 +279,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         if (DateTimeOffset.UtcNow < _nextSubnetRefresh) return;
         _nextSubnetRefresh = DateTimeOffset.UtcNow.AddSeconds(30);
 
-        var targets = GetLocalSubnetUnicastTargets();
+        var targets = GetLocalSubnetUnicastTargets(_selectedSubnets);
         _subnetTargets.Clear();
         _subnetTargets.AddRange(targets);
         if (_nextSubnetTarget >= _subnetTargets.Count) _nextSubnetTarget = 0;
@@ -209,7 +295,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         }
     }
 
-    internal static HashSet<IPAddress> GetLocalSubnetUnicastTargets()
+    internal static HashSet<IPAddress> GetLocalSubnetUnicastTargets(IReadOnlySet<string>? selectedSubnets = null)
     {
         var result = new HashSet<IPAddress>();
         foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
@@ -238,6 +324,8 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 var localValue = ToUInt32(local);
                 var scanMask = scanPrefix == 0 ? 0u : uint.MaxValue << hostBits;
                 var network = localValue & scanMask;
+                var cidr = $"{FromUInt32(network)}/{scanPrefix}";
+                if (selectedSubnets is not null && !selectedSubnets.Contains(cidr)) continue;
                 var broadcast = network | ~scanMask;
                 for (uint offset = 1; offset + 1 < hostCount; offset++)
                 {
@@ -248,6 +336,30 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             }
         }
         return result;
+    }
+
+    public static IReadOnlyList<DiscoverySubnetOption> GetLocalPrivateSubnetOptions()
+    {
+        var result = new Dictionary<string, DiscoverySubnetOption>(StringComparer.OrdinalIgnoreCase);
+        foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                adapter.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                continue;
+            foreach (var unicast in adapter.GetIPProperties().UnicastAddresses)
+            {
+                if (unicast.Address.AddressFamily != AddressFamily.InterNetwork ||
+                    unicast.IPv4Mask is null || !IsPrivateOrSharedIpv4(unicast.Address))
+                    continue;
+                var prefix = unicast.IPv4Mask.GetAddressBytes().Sum(value => System.Numerics.BitOperations.PopCount(value));
+                var scanPrefix = Math.Max(prefix, 24);
+                var hostBits = 32 - scanPrefix;
+                var network = ToUInt32(unicast.Address.GetAddressBytes()) & (uint.MaxValue << hostBits);
+                var cidr = $"{FromUInt32(network)}/{scanPrefix}";
+                result.TryAdd(cidr, new DiscoverySubnetOption(cidr, adapter.Name, unicast.Address.ToString()));
+            }
+        }
+        return result.Values.OrderBy(option => option.Cidr, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     private static bool IsPrivateOrSharedIpv4(IPAddress address)
@@ -326,6 +438,9 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
             var targets = ParseOnlineTailscaleIpv4Peers(output);
             _tailscaleTargets.Clear();
             _tailscaleTargets.UnionWith(targets);
+            DiscoveryActivity?.Invoke(this, targets.Count > 0
+                ? $"已读取 {targets.Count} 个 Tailscale 在线地址"
+                : "Tailscale 当前没有在线地址");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -368,6 +483,47 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         return result;
     }
 
+    internal static bool TryParseAdditionalTargets(
+        string value,
+        out HashSet<IPAddress> targets,
+        out string? error)
+    {
+        targets = [];
+        error = null;
+        var entries = value.Split([',', ';', '\r', '\n', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var entry in entries)
+        {
+            var parts = entry.Split('/', 2);
+            if (!IPAddress.TryParse(parts[0], out var address) || address.AddressFamily != AddressFamily.InterNetwork)
+            {
+                error = $"无效的 IPv4 地址：{entry}";
+                return false;
+            }
+            if (parts.Length == 1)
+            {
+                targets.Add(address);
+                continue;
+            }
+            if (!int.TryParse(parts[1], out var prefix) || prefix is < 24 or > 32)
+            {
+                error = $"扫描网段仅支持 /24 到 /32：{entry}";
+                return false;
+            }
+
+            var addressValue = ToUInt32(address.GetAddressBytes());
+            var hostBits = 32 - prefix;
+            var mask = hostBits == 0 ? uint.MaxValue : uint.MaxValue << hostBits;
+            var network = addressValue & mask;
+            var count = 1u << hostBits;
+            for (uint offset = 0; offset < count; offset++)
+            {
+                if (count > 2 && (offset == 0 || offset == count - 1)) continue;
+                targets.Add(FromUInt32(network + offset));
+            }
+        }
+        return true;
+    }
+
     private static string? FindTailscaleExecutable()
     {
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
@@ -380,7 +536,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         return candidates.FirstOrDefault(File.Exists) ?? "tailscale";
     }
 
-    private static HashSet<IPAddress> GetBroadcastAddresses()
+    private static HashSet<IPAddress> GetBroadcastAddresses(IReadOnlySet<string>? selectedSubnets)
     {
         var result = new HashSet<IPAddress>();
         foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
@@ -398,6 +554,12 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
 
                 var addressBytes = unicast.Address.GetAddressBytes();
                 var maskBytes = unicast.IPv4Mask.GetAddressBytes();
+                var prefix = maskBytes.Sum(value => System.Numerics.BitOperations.PopCount(value));
+                var scanPrefix = Math.Max(prefix, 24);
+                var scanHostBits = 32 - scanPrefix;
+                var scanNetwork = ToUInt32(addressBytes) & (uint.MaxValue << scanHostBits);
+                var cidr = $"{FromUInt32(scanNetwork)}/{scanPrefix}";
+                if (selectedSubnets is not null && !selectedSubnets.Contains(cidr)) continue;
                 var broadcastBytes = new byte[4];
                 for (var index = 0; index < broadcastBytes.Length; index++)
                     broadcastBytes[index] = (byte)(addressBytes[index] | ~maskBytes[index]);
@@ -446,7 +608,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 return;
 
             var source = root.GetProperty("device");
-            _udpDiscoveredAddresses.Add(datagram.RemoteEndPoint.Address);
+            _udpDiscoveredAddresses.TryAdd(datagram.RemoteEndPoint.Address, 0);
             var capabilities = source.GetProperty("capabilities")
                 .EnumerateArray()
                 .Select(item => item.GetString() ?? string.Empty)
@@ -477,6 +639,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _stopping.CancelAsync();
+        lock (_scanDelayGate) _scanDelayInterrupt?.Cancel();
         _client?.Dispose();
         _healthClient.Dispose();
         if (_runTask is not null)

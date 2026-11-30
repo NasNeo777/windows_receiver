@@ -89,16 +89,24 @@ public partial class MainWindow : Window
         };
         DataContext = this;
         _discovery.DeviceSeen += Discovery_DeviceSeen;
+        _discovery.DiscoveryFailed += Discovery_DiscoveryFailed;
+        _discovery.DiscoveryActivity += Discovery_DiscoveryActivity;
         _receiver.FrameReady += Receiver_FrameReady;
         _control.EventReceived += ControlClient_EventReceived;
         _receiver.ConnectionStateChanged += (_, state) =>
             Dispatcher.BeginInvoke(() => OnVideoConnectionStateChanged(state));
-        _discovery.Start();
         Loaded += MainWindow_Loaded;
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
+        // Start only after WPF has entered its dispatcher loop. VPN/Tailscale
+        // replies can arrive immediately; starting in the constructor made a
+        // synchronous UI callback race the window's initialization.
+        var discoverySettings = _captureSave.Load();
+        _discovery.SetAdditionalTargets(discoverySettings.DiscoveryTargets, out _);
+        _discovery.SetSelectedSubnets(discoverySettings.SelectedDiscoverySubnets);
+        _discovery.Start();
         UpdateVirtualCameraInstallState();
         ApplySettingsToUi();
         RegisterHotkeys();
@@ -200,7 +208,7 @@ public partial class MainWindow : Window
 
     private void Discovery_DeviceSeen(object? sender, DiscoveredDevice incoming)
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             if (!_byId.TryGetValue(incoming.Id, out var existing))
             {
@@ -225,6 +233,22 @@ public partial class MainWindow : Window
             }
             DiscoveryStatus.Text = $"已发现 {Devices.Count} 台设备";
         });
+    }
+
+    private void Discovery_DiscoveryFailed(object? sender, Exception error)
+    {
+        Dispatcher.BeginInvoke(() =>
+            DiscoveryStatus.Text = $"扫描异常：{error.Message}");
+    }
+
+    private void Discovery_DiscoveryActivity(object? sender, string status)
+    {
+        Dispatcher.BeginInvoke(() => DiscoveryStatus.Text = status);
+    }
+
+    private void RescanButton_Click(object sender, RoutedEventArgs e)
+    {
+        _discovery.Rescan();
     }
 
     private static void UpdateDiscoveredDevice(DiscoveredDevice existing, DiscoveredDevice incoming)
@@ -355,6 +379,20 @@ public partial class MainWindow : Window
         await SendAndReportAsync(CommandTypes.SwitchCamera, new { lens });
     }
 
+    private async void MacroLensButton_Click(object sender, RoutedEventArgs e)
+    {
+        await RunCameraChangeAsync(async () =>
+        {
+            OperationStatus.Text = "正在切换微距镜头并锁定焦点…";
+            var previousFrames = _receiver.DecodedFrames;
+            var response = await _control.SendAsync(CommandTypes.SetMacro, new { enabled = true });
+            EnsureSuccess(response);
+            ApplyResolutionButtons(response.Payload);
+            await ResumeVideoAfterChangeAsync(response.Payload, previousFrames);
+            OperationStatus.Text = "微距镜头已启用 · 对焦与曝光已锁定";
+        });
+    }
+
     private async void RefocusAndLock_Click(object sender, RoutedEventArgs e)
     {
         await RunOperationAsync(async () =>
@@ -403,6 +441,16 @@ public partial class MainWindow : Window
     {
         if (payload.ValueKind != JsonValueKind.Object) return;
         _phoneStatsSupported = payload.TryGetProperty("supportsStreamStats", out var statsSupport) && statsSupport.ValueKind == JsonValueKind.True;
+        var supportsMacro = payload.TryGetProperty("supportsMacro", out var macroSupport) && macroSupport.ValueKind == JsonValueKind.True;
+        var activeLens = payload.TryGetProperty("activeLens", out var activeLensElement) ? activeLensElement.GetString() : null;
+        var activeOptics = payload.TryGetProperty("activeOpticsMode", out var activeOpticsElement) ? activeOpticsElement.GetString() : "normal";
+        MacroLensButton.IsEnabled = supportsMacro;
+        MacroLensButton.ToolTip = supportsMacro
+            ? "切换到支持自动对焦的超广角微距镜头，并在稳定后锁定焦点与曝光"
+            : "当前手机没有支持自动对焦的超广角微距镜头";
+        MacroLensButton.Style = (Style)FindResource(activeOptics == "macro" ? "AccentButton" : "QuietButton");
+        BackLensButton.Style = (Style)FindResource(activeOptics != "macro" && activeLens == "back" ? "AccentButton" : "QuietButton");
+        FrontLensButton.Style = (Style)FindResource(activeLens == "front" ? "AccentButton" : "QuietButton");
         if (!_phoneStatsSupported)
         {
             PhoneDiagnosticsStatus.Text = "手机统计：手机端版本不支持，请更新手机端";
@@ -517,6 +565,9 @@ public partial class MainWindow : Window
         var dialog = new SettingsDialog(_captureSave.Load()) { Owner = this };
         if (dialog.ShowDialog() != true) return;
         _captureSave.Save(dialog.Result);
+        _discovery.SetAdditionalTargets(dialog.Result.DiscoveryTargets, out _);
+        _discovery.SetSelectedSubnets(dialog.Result.SelectedDiscoverySubnets);
+        _discovery.Rescan();
         ApplySettingsToUi();
         RegisterHotkeys();
     }
@@ -1108,6 +1159,8 @@ public partial class MainWindow : Window
     {
         _diagnosticsTimer.Stop();
         _discovery.DeviceSeen -= Discovery_DeviceSeen;
+        _discovery.DiscoveryFailed -= Discovery_DiscoveryFailed;
+        _discovery.DiscoveryActivity -= Discovery_DiscoveryActivity;
         _receiver.FrameReady -= Receiver_FrameReady;
         _control.EventReceived -= ControlClient_EventReceived;
         await _receiver.DisposeAsync();

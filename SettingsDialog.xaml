@@ -99,6 +99,21 @@
     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="24,0,24,0">
       <StackPanel>
         <Border Style="{StaticResource Section}"><StackPanel>
+          <TextBlock Text="设备发现" Style="{StaticResource SectionTitle}" />
+          <Label Content="自动扫描网段" Foreground="{StaticResource SettingsMuted}" Padding="0" Margin="0,12,0,6" />
+          <Border Background="#101419" BorderBrush="#48535F" BorderThickness="1" CornerRadius="6" Padding="10,8">
+            <StackPanel x:Name="_subnetPanel" />
+          </Border>
+          <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+            <Button Content="全选" Click="SelectAllSubnets_Click" Style="{StaticResource SettingsButton}" Padding="12,5" MinHeight="32" />
+            <Button Content="全不选" Click="ClearAllSubnets_Click" Style="{StaticResource SettingsButton}" Padding="12,5" MinHeight="32" Margin="8,0,0,0" />
+          </StackPanel>
+          <TextBlock Text="仅对勾选网段执行定向广播与主机扫描。列表来自当前已连接的物理和虚拟网卡。" Style="{StaticResource Hint}" Margin="0,8,0,0" />
+          <Label Content="额外扫描 IP / CIDR" Target="{Binding ElementName=_discoveryTargetsBox}" Foreground="{StaticResource SettingsMuted}" Padding="0" Margin="0,12,0,6" />
+          <TextBox x:Name="_discoveryTargetsBox" AutomationProperties.Name="额外设备扫描地址" AcceptsReturn="True" MinHeight="64" VerticalContentAlignment="Top" />
+          <TextBlock Text="可填写多个 IPv4 地址或 /24–/32 网段，用逗号、空格或换行分隔。例如：10.8.0.25, 192.168.50.0/24。适用于企业 VPN、WireGuard、ZeroTier 和其他路由内网。" Style="{StaticResource Hint}" Margin="0,8,0,0" />
+        </StackPanel></Border>
+        <Border Style="{StaticResource Section}"><StackPanel>
           <CheckBox x:Name="_allowMultiple" Content="允许多开" Style="{StaticResource SettingsSwitch}" />
           <TextBlock Text="关闭时，重复启动会显示已有窗口；开启后，可连接不同手机并分别预览。" Style="{StaticResource Hint}" Margin="0,6,0,0" />
           <TextBlock Text="HALCON 与全局快捷键由首个实例提供。此项下次启动生效。" Style="{StaticResource Hint}" Margin="0,6,0,0" />

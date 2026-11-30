@@ -116,11 +116,14 @@
             </StackPanel>
           </StackPanel>
         </StackPanel>
-        <DockPanel Grid.Row="1" Margin="0,28,0,11" LastChildFill="False">
-          <TextBlock Text="附近设备" FontSize="13" FontWeight="SemiBold" />
-          <TextBlock x:Name="DiscoveryStatus" Text="正在搜索…" DockPanel.Dock="Right"
-                     Foreground="{StaticResource Muted}" FontSize="12" />
-        </DockPanel>
+        <Grid Grid.Row="1" Margin="0,28,0,11">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+          <TextBlock Text="附近设备" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <TextBlock x:Name="DiscoveryStatus" Grid.Column="1" Text="正在搜索…" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8,0"
+                     Foreground="{StaticResource Muted}" FontSize="12" TextTrimming="CharacterEllipsis" />
+          <Button Grid.Column="2" Content="重新扫描" Click="RescanButton_Click" Style="{StaticResource QuietButton}"
+                  Padding="9,4" MinHeight="28" AutomationProperties.Name="重新扫描附近设备" />
+        </Grid>
         <ListBox x:Name="DeviceList" Grid.Row="2" ItemsSource="{Binding Devices}"
                  Background="Transparent" BorderThickness="0" Foreground="#F4F5F3"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -302,7 +305,7 @@
             <WrapPanel Margin="0,12,0,0">
               <StackPanel Margin="0,0,16,10">
                 <TextBlock Text="镜头" Style="{StaticResource MetricLabel}" Margin="0,0,0,6" />
-                <StackPanel Orientation="Horizontal"><Button Content="后置" Tag="back" Click="SwitchCamera_Click" Style="{StaticResource QuietButton}" /><Button Content="前置" Tag="front" Click="SwitchCamera_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" /></StackPanel>
+                <StackPanel Orientation="Horizontal"><Button x:Name="BackLensButton" Content="后置" Tag="back" Click="SwitchCamera_Click" Style="{StaticResource QuietButton}" /><Button x:Name="FrontLensButton" Content="前置" Tag="front" Click="SwitchCamera_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" /><Button x:Name="MacroLensButton" Content="微距" Click="MacroLensButton_Click" Style="{StaticResource QuietButton}" Margin="6,0,0,0" IsEnabled="False" ToolTip="切换到支持自动对焦的超广角微距镜头，并在稳定后锁定焦点与曝光" /></StackPanel>
               </StackPanel>
               <StackPanel Margin="0,0,16,10">
                 <TextBlock Text="补光" Style="{StaticResource MetricLabel}" Margin="0,0,0,6" />

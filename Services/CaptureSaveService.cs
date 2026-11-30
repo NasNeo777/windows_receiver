@@ -12,7 +12,9 @@ public sealed record AppSettings(
     string ToggleOrientationHotkey,
     bool AllowMultipleInstances = false,
     bool PreferGpuDecoding = true,
-    string? GpuDecoderExecutable = null);
+    string? GpuDecoderExecutable = null,
+    string DiscoveryTargets = "",
+    string SelectedDiscoverySubnets = "*");
 
 /// <summary>
 /// Stores the user settings and saves the received frame at its real capture
@@ -57,7 +59,9 @@ public sealed class CaptureSaveService
                 string.IsNullOrWhiteSpace(orientationHotkey) ? defaults.ToggleOrientationHotkey : orientationHotkey,
                 root.TryGetProperty("allowMultipleInstances", out var multi) && multi.ValueKind == JsonValueKind.True,
                 !root.TryGetProperty("preferGpuDecoding", out var gpu) || gpu.ValueKind != JsonValueKind.False,
-                root.TryGetProperty("gpuDecoderExecutable", out var executable) && executable.ValueKind == JsonValueKind.String ? executable.GetString() : null);
+                root.TryGetProperty("gpuDecoderExecutable", out var executable) && executable.ValueKind == JsonValueKind.String ? executable.GetString() : null,
+                root.TryGetProperty("discoveryTargets", out var targets) && targets.ValueKind == JsonValueKind.String ? targets.GetString() ?? "" : "",
+                root.TryGetProperty("selectedDiscoverySubnets", out var subnets) && subnets.ValueKind == JsonValueKind.String ? subnets.GetString() ?? "*" : "*");
         }
         catch
         {
@@ -79,6 +83,8 @@ public sealed class CaptureSaveService
                 allowMultipleInstances = settings.AllowMultipleInstances,
                 preferGpuDecoding = settings.PreferGpuDecoding,
                 gpuDecoderExecutable = settings.GpuDecoderExecutable,
+                discoveryTargets = settings.DiscoveryTargets,
+                selectedDiscoverySubnets = settings.SelectedDiscoverySubnets,
             }, new JsonSerializerOptions { WriteIndented = true });
             var temporary = _settingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try

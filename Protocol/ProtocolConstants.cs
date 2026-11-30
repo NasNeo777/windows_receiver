@@ -11,6 +11,7 @@ internal static class CommandTypes
 {
     public const string Capabilities = "device.getCapabilities";
     public const string SwitchCamera = "camera.switch";
+    public const string SetMacro = "camera.setMacro";
     public const string SetResolution = "camera.setResolution";
     public const string SetOrientation = "camera.setOrientation";
     public const string Capture = "camera.capture";
