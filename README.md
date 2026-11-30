@@ -8,7 +8,7 @@
 
 Windows 11 · WPF · WebRTC · Media Foundation · HALCON
 
-![Version](https://img.shields.io/badge/version-2.0.0-2bb7a9?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.0.1-2bb7a9?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET-10.0-512bd4?style=flat-square&logo=dotnet&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-1674ce?style=flat-square&logo=windows11&logoColor=white)
 ![HALCON](https://img.shields.io/badge/HALCON-26.05-e15a2b?style=flat-square)
