@@ -204,21 +204,44 @@ public partial class MainWindow : Window
         {
             if (!_byId.TryGetValue(incoming.Id, out var existing))
             {
-                _byId.Add(incoming.Id, incoming);
-                Devices.Add(incoming);
+                existing = Devices.FirstOrDefault(device => device.Address == incoming.Address);
+                if (existing is null)
+                {
+                    _byId.Add(incoming.Id, incoming);
+                    Devices.Add(incoming);
+                }
+                else
+                {
+                    // A TCP health fallback and a later UDP response describe
+                    // the same phone. Alias the stronger identity instead of
+                    // showing a duplicate row.
+                    _byId[incoming.Id] = existing;
+                    UpdateDiscoveredDevice(existing, incoming);
+                }
             }
             else
             {
-                existing.Name = incoming.Name;
-                existing.Platform = incoming.Platform;
-                existing.Address = incoming.Address;
-                existing.ControlPort = incoming.ControlPort;
-                existing.Capabilities = incoming.Capabilities;
-                existing.LastSeen = incoming.LastSeen;
-                existing.IsOnline = true;
+                UpdateDiscoveredDevice(existing, incoming);
             }
             DiscoveryStatus.Text = $"已发现 {Devices.Count} 台设备";
         });
+    }
+
+    private static void UpdateDiscoveredDevice(DiscoveredDevice existing, DiscoveredDevice incoming)
+    {
+        // Do not replace a real UDP identity with the generic health-probe
+        // label, but allow the real identity to upgrade a fallback row.
+        if (!incoming.Id.StartsWith("endpoint:", StringComparison.Ordinal) ||
+            existing.Id.StartsWith("endpoint:", StringComparison.Ordinal))
+        {
+            existing.Name = incoming.Name;
+            existing.Platform = incoming.Platform;
+            existing.Capabilities = incoming.Capabilities;
+        }
+        existing.Address = incoming.Address;
+        existing.ControlPort = incoming.ControlPort;
+        existing.LastSeen = incoming.LastSeen;
+        existing.IsOnline = true;
     }
 
     private async void ConnectButton_Click(object sender, RoutedEventArgs e)

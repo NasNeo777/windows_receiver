@@ -4,6 +4,7 @@ internal static class ProtocolConstants
 {
     public const string Version = "1.0";
     public const int DiscoveryPort = 45888;
+    public const int ControlPort = 45889;
 }
 
 internal static class CommandTypes

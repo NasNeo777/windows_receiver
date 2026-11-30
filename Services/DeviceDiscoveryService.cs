@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -16,11 +17,14 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     // adapters/subnets with no listener, so that signal must not kill receive.
     private const int SioUdpConnReset = -1744830452;
     private readonly CancellationTokenSource _stopping = new();
+    private readonly HttpClient _healthClient = CreateHealthClient();
     private readonly List<IPAddress> _subnetTargets = [];
     private readonly HashSet<IPAddress> _tailscaleTargets = [];
+    private readonly HashSet<IPAddress> _udpDiscoveredAddresses = [];
     private UdpClient? _client;
     private Task? _runTask;
     private int _nextSubnetTarget;
+    private DateTimeOffset _nextControlProbe = DateTimeOffset.MinValue;
     private DateTimeOffset _nextSubnetRefresh = DateTimeOffset.MinValue;
     private DateTimeOffset _nextTailscaleRefresh = DateTimeOffset.MinValue;
 
@@ -87,7 +91,8 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
         await RefreshTailscaleTargetsAsync(cancellationToken);
         broadcasts.UnionWith(_tailscaleTargets);
         RefreshSubnetTargets();
-        foreach (var address in TakeNextSubnetTargets(128))
+        var subnetTargets = TakeNextSubnetTargets(128).ToArray();
+        foreach (var address in subnetTargets)
             broadcasts.Add(address);
         foreach (var address in broadcasts)
         {
@@ -103,6 +108,77 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 // One unavailable adapter must not stop discovery on the rest.
             }
         }
+
+        // UDP is commonly filtered by iOS VPN paths and routed overlays even
+        // when the phone's TCP service is reachable. Probe the lightweight
+        // health endpoint as a fallback so a usable device still appears.
+        if (DateTimeOffset.UtcNow >= _nextControlProbe)
+        {
+            _nextControlProbe = DateTimeOffset.UtcNow.AddSeconds(10);
+            await ProbeControlEndpointsAsync(_tailscaleTargets, TimeSpan.FromSeconds(3), cancellationToken);
+            await ProbeControlEndpointsAsync(subnetTargets.Take(32), TimeSpan.FromMilliseconds(350), cancellationToken);
+        }
+    }
+
+    private async Task ProbeControlEndpointsAsync(
+        IEnumerable<IPAddress> addresses,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var candidates = addresses
+            .Where(address => !_udpDiscoveredAddresses.Contains(address))
+            .Distinct()
+            .ToArray();
+        await Parallel.ForEachAsync(
+            candidates,
+            new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = 16 },
+            async (address, token) =>
+            {
+                try
+                {
+                    using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    requestTimeout.CancelAfter(timeout);
+                    var uri = new UriBuilder(Uri.UriSchemeHttp, address.ToString(), ProtocolConstants.ControlPort, "health").Uri;
+                    using var response = await _healthClient.GetAsync(uri, requestTimeout.Token);
+                    if (!response.IsSuccessStatusCode) return;
+                    await using var stream = await response.Content.ReadAsStreamAsync(requestTimeout.Token);
+                    using var json = await JsonDocument.ParseAsync(stream, cancellationToken: requestTimeout.Token);
+                    var root = json.RootElement;
+                    if (!root.TryGetProperty("status", out var status) || status.GetString() != "ok" ||
+                        !root.TryGetProperty("protocolVersion", out var version) || version.GetString() != ProtocolConstants.Version)
+                        return;
+
+                    DeviceSeen?.Invoke(this, new DiscoveredDevice
+                    {
+                        Id = $"endpoint:{address}",
+                        Name = $"内网手机 {address}",
+                        Platform = "Android / iOS",
+                        Address = address.ToString(),
+                        ControlPort = ProtocolConstants.ControlPort,
+                        Capabilities = ["control", "webrtc-vp8"],
+                        LastSeen = DateTimeOffset.UtcNow,
+                        IsOnline = true,
+                    });
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    // This address does not expose Ant Camera within the probe timeout.
+                }
+                catch (Exception error) when (error is HttpRequestException or JsonException or IOException)
+                {
+                    // An unrelated host or a closed port is an expected scan result.
+                }
+            });
+    }
+
+    private static HttpClient CreateHealthClient()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            UseProxy = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        };
+        return new HttpClient(handler, disposeHandler: true);
     }
 
     /// <summary>
@@ -370,6 +446,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
                 return;
 
             var source = root.GetProperty("device");
+            _udpDiscoveredAddresses.Add(datagram.RemoteEndPoint.Address);
             var capabilities = source.GetProperty("capabilities")
                 .EnumerateArray()
                 .Select(item => item.GetString() ?? string.Empty)
@@ -401,6 +478,7 @@ public sealed class DeviceDiscoveryService : IAsyncDisposable
     {
         await _stopping.CancelAsync();
         _client?.Dispose();
+        _healthClient.Dispose();
         if (_runTask is not null)
         {
             try { await _runTask; }
