@@ -6,6 +6,7 @@ using SIPSorceryMedia.Abstractions;
 using Vpx.Net;
 using System.Threading.Channels;
 using System.Net;
+using System.Collections.Concurrent;
 
 namespace Ant.MobileCamera.Receiver.Services;
 
@@ -58,6 +59,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     private uint _remoteVideoSsrc;
     private int _videoPayloadType = -1;
     private readonly RtpFrameContinuityTracker _frameContinuity = new();
+    private readonly ConcurrentDictionary<uint, EncodedFrame> _pendingEncodedFrames = new();
     private long _feedbackReports;
     private string _feedbackStatus = "未协商";
     private ReceiverDiagnosticsLog? _sessionLog;
@@ -173,6 +175,48 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             }
         });
 
+        void DispatchEncodedFrame(EncodedFrame frame)
+        {
+            if (!_frameContinuity.Consume(frame.Timestamp, out var missingPackets))
+            {
+                lock (_decodeGate)
+                {
+                    _waitingForKeyframe = true;
+                    while (decodeQueue.Reader.TryRead(out _)) Interlocked.Increment(ref _decodeQueueDrops);
+                    Interlocked.Increment(ref _decodeQueueDrops);
+                }
+                _sessionLog?.Write("damaged-rtp-frame", new { timestamp = frame.Timestamp, missingPackets, action = "drop-and-request-keyframe" });
+                RequestKeyframe(peer);
+                return;
+            }
+
+            // Keep RTP reception and TWCC feedback independent of CPU decoding.
+            // A VP8 dependency chain cannot use DropOldest: recover at a keyframe.
+            var keyframe = frame.Data.Length > 0 && (frame.Data[0] & 1) == 0;
+            lock (_decodeGate)
+            {
+                if (!ReferenceEquals(peer, _peerConnection)) return;
+                if (_waitingForKeyframe && !keyframe)
+                {
+                    Interlocked.Increment(ref _decodeQueueDrops);
+                    return;
+                }
+                if (keyframe) _waitingForKeyframe = false;
+                if (decodeQueue.Writer.TryWrite(frame)) return;
+                _waitingForKeyframe = true;
+                while (decodeQueue.Reader.TryRead(out _)) Interlocked.Increment(ref _decodeQueueDrops);
+                if (keyframe && decodeQueue.Writer.TryWrite(frame)) _waitingForKeyframe = false;
+                else Interlocked.Increment(ref _decodeQueueDrops);
+                _sessionLog?.Write("decode-queue-overflow", new { capacity = 8, waitingForKeyframe = _waitingForKeyframe, drops = DecodeQueueDrops });
+            }
+        }
+
+        void TryDispatchEncodedFrame(uint timestamp)
+        {
+            if (!_frameContinuity.IsReady(timestamp)) return;
+            if (_pendingEncodedFrames.TryRemove(timestamp, out var frame)) DispatchEncodedFrame(frame);
+        }
+
         var videoTrack = new MediaStreamTrack(
             videoEndPoint.GetVideoSinkFormats(),
             MediaStreamStatusEnum.RecvOnly);
@@ -185,8 +229,11 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             Interlocked.Add(ref _rtpBytes, packet.Header.Length + packet.Header.PayloadSize);
             Interlocked.Exchange(ref _lastPacketTick, System.Diagnostics.Stopwatch.GetTimestamp());
             if (packet.Header.PayloadType == Volatile.Read(ref _videoPayloadType))
+            {
                 _frameContinuity.Record(packet.Header.SyncSource, packet.Header.Timestamp,
                     packet.Header.SequenceNumber, packet.Header.MarkerBit != 0);
+                if (packet.Header.MarkerBit != 0) TryDispatchEncodedFrame(packet.Header.Timestamp);
+            }
             lock (_feedbackGate)
             {
                 if (_transportExtensionId == 0) return;
@@ -207,38 +254,9 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         {
             Interlocked.Increment(ref _encodedFrames);
             Interlocked.Exchange(ref _lastEncodedTick, System.Diagnostics.Stopwatch.GetTimestamp());
-            if (!_frameContinuity.Consume(timestamp, out var missingPackets))
-            {
-                lock (_decodeGate)
-                {
-                    _waitingForKeyframe = true;
-                    while (decodeQueue.Reader.TryRead(out _)) Interlocked.Increment(ref _decodeQueueDrops);
-                    Interlocked.Increment(ref _decodeQueueDrops);
-                }
-                _sessionLog?.Write("damaged-rtp-frame", new { timestamp, missingPackets, action = "drop-and-request-keyframe" });
-                RequestKeyframe(peer);
-                return;
-            }
-            // Keep RTP reception and TWCC feedback independent of CPU decoding.
-            // A VP8 dependency chain cannot use DropOldest: recover at a keyframe.
-            var keyframe = encoded.Length > 0 && (encoded[0] & 1) == 0;
-            lock (_decodeGate)
-            {
-                if (!ReferenceEquals(peer, _peerConnection)) return;
-                if (_waitingForKeyframe && !keyframe)
-                {
-                    Interlocked.Increment(ref _decodeQueueDrops);
-                    return;
-                }
-                if (keyframe) _waitingForKeyframe = false;
-                var frame = new EncodedFrame(endpoint, timestamp, encoded.ToArray(), format, System.Diagnostics.Stopwatch.GetTimestamp());
-                if (decodeQueue.Writer.TryWrite(frame)) return;
-                _waitingForKeyframe = true;
-                while (decodeQueue.Reader.TryRead(out _)) Interlocked.Increment(ref _decodeQueueDrops);
-                if (keyframe && decodeQueue.Writer.TryWrite(frame)) _waitingForKeyframe = false;
-                else Interlocked.Increment(ref _decodeQueueDrops);
-                _sessionLog?.Write("decode-queue-overflow", new { capacity = 8, waitingForKeyframe = _waitingForKeyframe, drops = DecodeQueueDrops });
-            }
+            _pendingEncodedFrames[timestamp] = new EncodedFrame(
+                endpoint, timestamp, encoded.ToArray(), format, System.Diagnostics.Stopwatch.GetTimestamp());
+            TryDispatchEncodedFrame(timestamp);
         };
         peer.OnVideoFormatsNegotiated += formats =>
         {
@@ -445,6 +463,7 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         }
         Volatile.Write(ref _videoPayloadType, -1);
         _frameContinuity.Reset();
+        _pendingEncodedFrames.Clear();
         var peer = Interlocked.Exchange(ref _peerConnection, null);
         peer?.Close("receiver stopped");
         lock (_decodeGate)

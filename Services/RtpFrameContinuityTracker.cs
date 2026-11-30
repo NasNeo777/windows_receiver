@@ -79,6 +79,12 @@ internal sealed class RtpFrameContinuityTracker
         }
     }
 
+    public bool IsReady(uint timestamp)
+    {
+        lock (_gate)
+            return _frames.TryGetValue(timestamp, out var frame) && frame.MarkerSequence.HasValue;
+    }
+
     public void Reset()
     {
         lock (_gate) ResetCore();
