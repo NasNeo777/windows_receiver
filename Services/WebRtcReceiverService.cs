@@ -56,6 +56,8 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
     private TransportFeedback _transportFeedback = new();
     private int _transportExtensionId;
     private uint _remoteVideoSsrc;
+    private int _videoPayloadType = -1;
+    private readonly RtpFrameContinuityTracker _frameContinuity = new();
     private long _feedbackReports;
     private string _feedbackStatus = "未协商";
     private ReceiverDiagnosticsLog? _sessionLog;
@@ -182,6 +184,9 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             Interlocked.Increment(ref _rtpPackets);
             Interlocked.Add(ref _rtpBytes, packet.Header.Length + packet.Header.PayloadSize);
             Interlocked.Exchange(ref _lastPacketTick, System.Diagnostics.Stopwatch.GetTimestamp());
+            if (packet.Header.PayloadType == Volatile.Read(ref _videoPayloadType))
+                _frameContinuity.Record(packet.Header.SyncSource, packet.Header.Timestamp,
+                    packet.Header.SequenceNumber, packet.Header.MarkerBit != 0);
             lock (_feedbackGate)
             {
                 if (_transportExtensionId == 0) return;
@@ -202,6 +207,18 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
         {
             Interlocked.Increment(ref _encodedFrames);
             Interlocked.Exchange(ref _lastEncodedTick, System.Diagnostics.Stopwatch.GetTimestamp());
+            if (!_frameContinuity.Consume(timestamp, out var missingPackets))
+            {
+                lock (_decodeGate)
+                {
+                    _waitingForKeyframe = true;
+                    while (decodeQueue.Reader.TryRead(out _)) Interlocked.Increment(ref _decodeQueueDrops);
+                    Interlocked.Increment(ref _decodeQueueDrops);
+                }
+                _sessionLog?.Write("damaged-rtp-frame", new { timestamp, missingPackets, action = "drop-and-request-keyframe" });
+                RequestKeyframe(peer);
+                return;
+            }
             // Keep RTP reception and TWCC feedback independent of CPU decoding.
             // A VP8 dependency chain cannot use DropOldest: recover at a keyframe.
             var keyframe = encoded.Length > 0 && (encoded[0] & 1) == 0;
@@ -224,7 +241,11 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             }
         };
         peer.OnVideoFormatsNegotiated += formats =>
-            videoEndPoint.SetVideoSinkFormat(formats.First());
+        {
+            var negotiated = formats.First();
+            Volatile.Write(ref _videoPayloadType, negotiated.FormatID);
+            videoEndPoint.SetVideoSinkFormat(negotiated);
+        };
         peer.onconnectionstatechange += state =>
         {
             _sessionLog?.Write("connection-state", new { state = state.ToString() });
@@ -422,6 +443,8 @@ public sealed class WebRtcReceiverService : IAsyncDisposable
             Interlocked.Exchange(ref _feedbackReports, 0);
             Volatile.Write(ref _feedbackStatus, "未协商");
         }
+        Volatile.Write(ref _videoPayloadType, -1);
+        _frameContinuity.Reset();
         var peer = Interlocked.Exchange(ref _peerConnection, null);
         peer?.Close("receiver stopped");
         lock (_decodeGate)
