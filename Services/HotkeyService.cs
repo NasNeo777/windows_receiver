@@ -5,9 +5,8 @@ using System.Windows.Interop;
 namespace Ant.MobileCamera.Receiver.Services;
 
 /// <summary>
-/// Registers global hotkeys so the capture can be saved without focusing the
-/// receiver window. Hotkeys are registered with the native Win32 API because
-/// WPF only offers local input routing.
+/// Registers native Windows hotkeys while the receiver window enables them.
+/// Win32 registration is used because WPF only offers local input routing.
 /// </summary>
 public sealed class HotkeyService : IDisposable
 {

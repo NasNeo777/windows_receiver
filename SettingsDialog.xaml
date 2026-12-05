@@ -118,7 +118,7 @@
             <StackPanel><Label Content="保存画面" Target="{Binding ElementName=_saveHotkeyBox}" Foreground="{StaticResource SettingsMuted}" Padding="0" Margin="0,0,0,6" /><TextBox x:Name="_saveHotkeyBox" AutomationProperties.Name="保存画面快捷键" /></StackPanel>
             <StackPanel Grid.Column="2"><Label Content="切换横竖屏" Target="{Binding ElementName=_orientationHotkeyBox}" Foreground="{StaticResource SettingsMuted}" Padding="0" Margin="0,0,0,6" /><TextBox x:Name="_orientationHotkeyBox" AutomationProperties.Name="横竖屏快捷键" /></StackPanel>
           </Grid>
-          <TextBlock Text="支持 Ctrl+S、Ctrl+Shift+A 等组合。首个实例在后台也能响应。" Style="{StaticResource Hint}" Margin="0,8,0,0" />
+          <TextBlock Text="支持 Ctrl+S、Ctrl+Shift+A 等组合。仅首个实例的主窗口位于前台时响应，后台不监听。" Style="{StaticResource Hint}" Margin="0,8,0,0" />
         </StackPanel></Border>
         <Border Style="{StaticResource Section}"><StackPanel>
           <CheckBox x:Name="_preferGpu" Content="优先 GPU 硬解码" Style="{StaticResource SettingsSwitch}" />

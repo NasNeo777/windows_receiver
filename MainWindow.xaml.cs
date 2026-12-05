@@ -77,9 +77,13 @@ public partial class MainWindow : Window
             () => Dispatcher.Invoke(() => { Show(); WindowState = WindowState.Normal; Activate(); }),
             () => Dispatcher.Invoke(Hide),
             () => Dispatcher.Invoke(() => { _exitRequested = true; Close(); }));
+        Activated += (_, _) => UpdateHotkeyRegistration();
+        Deactivated += (_, _) => _hotkeys.UnregisterAll();
+        StateChanged += (_, _) => UpdateHotkeyRegistration();
         IsVisibleChanged += (_, _) =>
         {
             _previewVisible = IsVisible;
+            UpdateHotkeyRegistration();
             if (IsVisible && _lastFrame is not null)
             {
                 Interlocked.Exchange(ref _latestFrame, _lastFrame);
@@ -109,7 +113,7 @@ public partial class MainWindow : Window
         _discovery.Start();
         UpdateVirtualCameraInstallState();
         ApplySettingsToUi();
-        RegisterHotkeys();
+        UpdateHotkeyRegistration();
         if (!App.IsPrimaryInstance)
         {
             VirtualCameraStatus.Text = "预览实例";
@@ -585,7 +589,7 @@ public partial class MainWindow : Window
         _discovery.SetSelectedSubnets(dialog.Result.SelectedDiscoverySubnets);
         _discovery.Rescan();
         ApplySettingsToUi();
-        RegisterHotkeys();
+        UpdateHotkeyRegistration();
     }
 
     private void ApplySettingsToUi()
@@ -597,10 +601,10 @@ public partial class MainWindow : Window
         OrientationHotkeyText.Text = settings.ToggleOrientationHotkey;
     }
 
-    private void RegisterHotkeys()
+    private void UpdateHotkeyRegistration()
     {
         _hotkeys.UnregisterAll();
-        if (!App.IsPrimaryInstance) return;
+        if (!App.IsPrimaryInstance || !IsVisible || !IsActive || WindowState == WindowState.Minimized) return;
         var settings = _captureSave.Load();
         try
         {
